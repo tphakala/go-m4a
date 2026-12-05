@@ -9,7 +9,7 @@ require (
 	// considers every build tag.
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
 	github.com/tphakala/go-aac v0.7.2
-	github.com/tphakala/go-flac v1.4.0
+	github.com/tphakala/go-flac v1.5.0
 	github.com/tphakala/go-opus v1.4.0
 )
 
