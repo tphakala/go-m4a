@@ -338,11 +338,6 @@ func TestSeekTimeEndExcludesPadding(t *testing.T) {
 	if _, _, err := r.SeekTime(tickToDuration(3000, ts)); !errors.Is(err, ErrOutOfRange) {
 		t.Errorf("first padding tick err = %v, want ErrOutOfRange", err)
 	}
-
-	// A MediaLength beyond the media (the Writer accepts it) clamps to the media end.
-	cfg.MediaLength = 100000
-	r = mustReader(t, writeTimed(t, cfg, durs))
-	sweepTicks(t, r, durs, ts, 100, 4096)
 }
 
 // patchSttsBody runs fn over data's stts FullBox body (version/flags onward), found
@@ -637,7 +632,7 @@ func TestTicksToSamples(t *testing.T) {
 }
 
 func TestErrOutOfRangeMessage(t *testing.T) {
-	if got, want := ErrOutOfRange.Error(), "go-m4a: seek position out of range"; got != want {
+	if got, want := ErrOutOfRange.Error(), "go-m4a: out of range"; got != want {
 		t.Fatalf("ErrOutOfRange = %q, want %q", got, want)
 	}
 }

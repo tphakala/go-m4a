@@ -576,9 +576,12 @@ func TestAppendSegmentVariableDurations(t *testing.T) {
 }
 
 // TestFragmentCodecSampleEntries checks the init segment carries the same
-// codec-specific sample entry the non-fragmented writer emits.
+// codec-specific sample entry the non-fragmented writer emits, including the FLAC
+// samplesize taken from STREAMINFO.
 func TestFragmentCodecSampleEntries(t *testing.T) {
 	streamInfo := flacStreamInfo(44100, 1)
+	streamInfo[12] |= 0x01 // bits-per-sample minus 1 = 23: a 24-bit stream
+	streamInfo[13] = 0x70
 	tests := []struct {
 		name  string
 		cfg   WriterConfig
@@ -600,6 +603,17 @@ func TestFragmentCodecSampleEntries(t *testing.T) {
 			}
 			if !bytes.Contains(init, []byte(tc.child)) {
 				t.Errorf("init segment lacks the %s codec box", tc.child)
+			}
+			if tc.cfg.Codec == CodecFLAC {
+				// samplesize sits 22 bytes past the fLaC FourCC: reserved[6],
+				// data_reference_index, reserved[2] and channelcount come first.
+				i := bytes.Index(init, []byte("fLaC"))
+				if i < 0 {
+					t.Fatal("init segment has no fLaC sample entry")
+				}
+				if got := binary.BigEndian.Uint16(init[i+22:]); got != 24 {
+					t.Errorf("fLaC samplesize = %d, want 24 (the STREAMINFO bits per sample)", got)
+				}
 			}
 
 			// A codec whose frames vary in length declares no trex default duration.

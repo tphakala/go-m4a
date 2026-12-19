@@ -21,7 +21,7 @@ func buildEmptyFLACFile(t *testing.T, streamInfo []byte) []byte {
 		channels   = 1
 	)
 
-	stbl := box.AppendStsdEntry(nil, box.AppendFlacEntry(nil, channels, sampleRate, box.AppendDfla(nil, streamInfo)))
+	stbl := box.AppendStsdEntry(nil, box.AppendFlacEntry(nil, channels, sampleRate, streamInfo))
 	stbl = box.AppendSttsRuns(stbl, nil)
 	stbl = box.AppendStsc(stbl, 1, 0, 1)
 	stbl = box.AppendStsz(stbl, nil)

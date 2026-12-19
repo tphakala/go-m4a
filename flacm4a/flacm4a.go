@@ -62,7 +62,8 @@ type Config struct {
 
 // EncodeInterleaved encodes interleaved little-endian PCM as a FLAC .mp4 to w. FLAC
 // is lossless and has no encoder priming, so no edit list is written and a decode
-// reproduces the input exactly.
+// reproduces the input exactly. Empty pcm returns an error and nothing is written
+// to w.
 //
 // Frames stream straight into w as they are encoded, so on success w holds the
 // whole file, but on an encode or write error w may already hold a partial,
@@ -81,6 +82,9 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 	stride := cfg.Channels * (cfg.BitDepth / 8)
 	if len(pcm)%stride != 0 {
 		return fmt.Errorf("go-m4a/flacm4a: PCM length %d is not a whole number of %d-byte interleaved samples", len(pcm), stride)
+	}
+	if len(pcm) == 0 {
+		return errors.New("go-m4a/flacm4a: empty PCM")
 	}
 	samplesPerChannel := len(pcm) / stride
 

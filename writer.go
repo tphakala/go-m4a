@@ -180,14 +180,18 @@ type WriterConfig struct {
 	// AAC-LC; the resolved OpusPreSkip, default 312, for Opus; 0 for FLAC); NoEdit
 	// writes no edit list at all; a positive value trims exactly that many samples.
 	// Writer.Close refuses a value other than the codec's default that exceeds the
-	// media written. The fragmented writers cannot check it, because the init segment
-	// precedes the media: such a stream presents nothing until it outgrows the delay.
+	// media written, with an error wrapping ErrOutOfRange. The fragmented writers
+	// cannot check it, because the init segment precedes the media: such a stream
+	// presents nothing until it outgrows the delay.
 	EncoderDelay int
 
 	// MediaLength, when greater than zero, is the number of PCM samples per
 	// channel the source contained. It sets the edit-list segment duration
 	// exactly, so trailing final-frame padding is also excluded. Zero presents
-	// every decoded sample after the priming. A live fragmented stream has no
+	// every decoded sample after the priming. Writer.Close refuses a value that,
+	// after the EncoderDelay trim, ends past the media written, the codec's default
+	// delay included, with an error wrapping ErrOutOfRange. With NoEdit no edit list
+	// is written and the value is unused. A live fragmented stream has no
 	// known total length, so InitSegment and NewFragmentWriter reject any non-zero
 	// value rather than ignore it.
 	MediaLength int64
@@ -441,11 +445,13 @@ func (w *Writer) SetSTREAMINFO(streamInfo []byte) error {
 // Close finalizes the file: it patches the streamed mdat largesize, seeks past
 // the payload, and writes the moov metadata (mvhd, trak with tkhd, optional
 // edts/elst, and mdia down to the sample tables). It reports an error if no
-// frames were written, if WriterConfig.EncoderDelay exceeds the media written (the
-// codec's default is exempt), or if a write fails. After a successful Close a second
-// call returns ErrClosed. Only a Close that fails on a transient Seek or Write can be
-// retried (WriteFrame stays rejected in between); a Close after a failed
-// WriteFrame returns that latched error and writes nothing.
+// frames were written, if the edit list would end past the media written (an
+// EncoderDelay longer than the media, the codec's default exempt, or an
+// EncoderDelay plus MediaLength beyond it; both wrap ErrOutOfRange), or if a write
+// fails. After a successful Close a second call returns ErrClosed. Only a Close
+// that fails on a transient Seek or Write can be retried (WriteFrame stays rejected
+// in between); a Close after a failed WriteFrame returns that latched error and
+// writes nothing.
 func (w *Writer) Close() error {
 	if w.finalized {
 		return ErrClosed // already finalized; a second Close is a no-op error
@@ -473,8 +479,20 @@ func (w *Writer) Close() error {
 	// A delay longer than the media trims everything and puts the edit past the end
 	// of the track, so a value the caller chose is a mistake. The codec's default is
 	// exempt, left at zero or spelled out: a clip shorter than its priming is valid.
-	if delay := w.resolveDelay(w.encoderDelay); delay != w.defaultDelay && uint64(delay) > w.mediaDuration() {
-		return fmt.Errorf("go-m4a: Close: encoder delay of %d samples exceeds the %d samples of media written", delay, w.mediaDuration())
+	media := w.mediaDuration()
+	delay := w.resolveDelay(w.encoderDelay)
+	if delay != w.defaultDelay && uint64(delay) > media {
+		return fmt.Errorf("go-m4a: Close: encoder delay of %d samples exceeds the %d samples of media written: %w", delay, media, ErrOutOfRange)
+	}
+	// An explicit MediaLength is written as the segment_duration as is, so the edit
+	// that starts at the delay must end within the media. The default delay is not
+	// exempt here: the caller asked for MediaLength samples after it. NoEdit writes
+	// no edit list, so MediaLength is unused there. Subtracting keeps the comparison
+	// free of overflow for any MediaLength.
+	if w.encoderDelay != NoEdit && w.mediaLength > 0 &&
+		(uint64(delay) > media || uint64(w.mediaLength) > media-uint64(delay)) {
+		return fmt.Errorf("go-m4a: Close: media length of %d samples after the %d-sample encoder delay exceeds the %d samples of media written: %w",
+			w.mediaLength, delay, media, ErrOutOfRange)
 	}
 
 	// Overwrite the 8-byte mdat largesize in place: header size + payload.
@@ -665,8 +683,7 @@ func (m *trackMeta) sampleEntry() []byte {
 		dops := box.AppendDops(nil, uint8(m.channels), m.opusPreSkip, m.opusInputRate)
 		return box.AppendOpusEntry(nil, m.channels, m.sampleRate, dops)
 	case CodecFLAC:
-		dfla := box.AppendDfla(nil, m.streamInfo)
-		return box.AppendFlacEntry(nil, m.channels, m.sampleRate, dfla)
+		return box.AppendFlacEntry(nil, m.channels, m.sampleRate, m.streamInfo)
 	default:
 		return box.AppendMp4a(nil, m.channels, m.sampleRate, m.asc)
 	}

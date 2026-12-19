@@ -31,7 +31,9 @@ func TestWriteReadOpus(t *testing.T) {
 		Channels:            1,
 		OpusPreSkip:         312,
 		OpusInputSampleRate: 48000,
-		MediaLength:         content,
+		// The presented length: the media minus the 312-sample pre-skip, so the
+		// edit ends exactly at the end of the media.
+		MediaLength: content - 312,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)

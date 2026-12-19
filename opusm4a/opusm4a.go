@@ -70,7 +70,7 @@ type Config struct {
 // .mp4 to w. It splits the input into 20 ms frames (padding the final frame with
 // silence), encodes each to one Opus packet, and writes an edit list that trims
 // the encoder pre-skip and the trailing padding so a compliant player presents
-// exactly the original audio.
+// exactly the original audio. Empty pcm returns an error and nothing is written to w.
 func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 	// Opus accepts these five input rates; go-opus rejects anything else. The
 	// container timescale stays 48 kHz regardless (set below), so the input rate
@@ -86,6 +86,9 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 	stride := 2 * cfg.Channels // bytes per interleaved sample (S16)
 	if len(pcm)%stride != 0 {
 		return fmt.Errorf("go-m4a/opusm4a: PCM length %d is not a whole number of %d-byte interleaved samples", len(pcm), stride)
+	}
+	if len(pcm) == 0 {
+		return errors.New("go-m4a/opusm4a: empty PCM")
 	}
 	samplesPerChannel := len(pcm) / stride
 

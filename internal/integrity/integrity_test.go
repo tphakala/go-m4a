@@ -350,7 +350,6 @@ func (f *facts) presentation() (start, length int64) {
 // The format fields come from the file, not the corpus table, except that an Opus
 // rate is always 48000. FLAC declares BitDepth and SourceSamples in STREAMINFO; for
 // a lossy file they are the sample entry's samplesize and Info.PresentedSamples.
-// FLAC's samplesize is not checked: the writer puts 16 there at every depth.
 type record struct {
 	Codec            codecName `json:"codec"`
 	SampleRate       int       `json:"sample_rate"`
@@ -502,8 +501,8 @@ func checkStructure(t *testing.T, c corpusCase, f *facts, info *m4a.Info) {
 }
 
 // checkDeclaredFormat asserts that the format the file declares is the case's, and
-// that the sample entry's rate and channel count, the mvhd and tkhd durations and
-// the dOps PreSkip, which repeat values held elsewhere, agree with it.
+// that the sample entry's rate, channel count and samplesize, the mvhd and tkhd
+// durations and the dOps PreSkip, which repeat values held elsewhere, agree with it.
 func checkDeclaredFormat(t *testing.T, c corpusCase, f *facts, info *m4a.Info, rec *record) {
 	t.Helper()
 	if rec.SampleRate != c.sampleRate || rec.Channels != c.channels || rec.BitDepth != c.bitDepth || rec.SourceSamples != c.samples {
@@ -511,8 +510,9 @@ func checkDeclaredFormat(t *testing.T, c corpusCase, f *facts, info *m4a.Info, r
 			rec.SampleRate, rec.Channels, rec.BitDepth, rec.SourceSamples, c.sampleRate, c.channels, c.bitDepth, c.samples)
 	}
 	// Every corpus rate fits the 16-bit samplerate; above that FLAC writes a reduced one.
-	if f.entryRate != c.sampleRate || f.entryChannels != c.channels {
-		t.Errorf("sample entry declares %d Hz, %d ch, want %d Hz, %d ch", f.entryRate, f.entryChannels, c.sampleRate, c.channels)
+	if f.entryRate != c.sampleRate || f.entryChannels != c.channels || f.entryBitDepth != c.bitDepth {
+		t.Errorf("sample entry declares %d Hz, %d ch, %d-bit, want %d Hz, %d ch, %d-bit",
+			f.entryRate, f.entryChannels, f.entryBitDepth, c.sampleRate, c.channels, c.bitDepth)
 	}
 	// The movie and media timescales are equal here (checkStructure), so the header
 	// durations are the presented length itself.

@@ -354,6 +354,19 @@ func STREAMINFOChannels(si []byte) int {
 	return int((si[12]>>1)&0x07) + 1
 }
 
+// STREAMINFOBitsPerSample reads the 5-bit bits-per-sample field from a FLAC
+// STREAMINFO metadata block body and returns it as a 1..32 value (RFC 9639
+// section 8.2 stores bits per sample minus 1). The field follows the 3-bit channel
+// count: its high bit is bit 0 of byte 12 and its low four bits are the high
+// nibble of byte 13, whose low nibble starts the 36-bit total-samples count. It
+// returns 0 when si is too short to hold the field.
+func STREAMINFOBitsPerSample(si []byte) int {
+	if len(si) < 14 {
+		return 0
+	}
+	return int((si[12]&0x01)<<4|si[13]>>4) + 1
+}
+
 // streamInfoBodyLen is the fixed byte length of a FLAC STREAMINFO metadata block
 // body, the payload a dfLa box carries.
 const streamInfoBodyLen = 34

@@ -157,11 +157,29 @@ func TestOpusRoundTripInputRates(t *testing.T) {
 	}
 }
 
-// TestOpusRejectsUnsupportedInputRate pins that a rate outside the five Opus source
-// rates is rejected rather than silently mis-framed.
-func TestOpusRejectsUnsupportedInputRate(t *testing.T) {
-	var buf testutil.WriteSeeker
-	if err := EncodeInterleaved(&buf, Config{SampleRate: 44100, Channels: 1}, genSineAt(4410, 1, 44100)); err == nil {
-		t.Fatal("EncodeInterleaved accepted 44100 Hz, want a rejection")
+// TestOpusEncodeErrors pins the input rejections that must fail before anything is
+// written: a rate outside the five Opus source rates (rather than silently
+// mis-framed), and empty PCM (which used to write one packet presenting 648 samples
+// of silence).
+func TestOpusEncodeErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+		pcm  []byte
+	}{
+		{"unsupported input rate", Config{SampleRate: 44100, Channels: 1}, genSineAt(4410, 1, 44100)},
+		// A non-nil empty slice, so a nil-only check would not pass.
+		{"empty pcm", Config{SampleRate: 48000, Channels: 1}, []byte{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf testutil.WriteSeeker
+			if err := EncodeInterleaved(&buf, tc.cfg, tc.pcm); err == nil {
+				t.Fatalf("EncodeInterleaved(%+v) returned nil error, want a rejection", tc.cfg)
+			}
+			if n := len(buf.Bytes()); n != 0 {
+				t.Errorf("EncodeInterleaved wrote %d bytes before failing, want 0", n)
+			}
+		})
 	}
 }
