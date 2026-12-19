@@ -365,16 +365,19 @@ func TestPresentedSamples(t *testing.T) {
 func TestNoMediaTimescale(t *testing.T) {
 	aac := WriterConfig{SampleRate: 16000, Channels: 1, ASC: ascMono16k}
 	opus := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312, EncoderDelay: NoEdit}
-	zero := func(t *testing.T, data []byte) { t.Helper(); setMediaTimescale(t, data, 0) }
-	missing := func(t *testing.T, data []byte) {
+	zero := func(t *testing.T, data []byte) []byte {
 		t.Helper()
-		moov := topLevelBoxOffset(t, data, "moov")
-		copy(data[moov+bytes.Index(data[moov:], []byte("mdhd")):], "free")
+		setMediaTimescale(t, data, 0)
+		return data
+	}
+	missing := func(t *testing.T, data []byte) []byte {
+		t.Helper()
+		return patch(t, data, "mdhd", "free")
 	}
 	for _, tc := range []struct {
 		name  string
 		cfg   WriterConfig
-		patch func(*testing.T, []byte)
+		strip func(*testing.T, []byte) []byte
 		delay int64
 	}{
 		{"edit list, timescale 0", aac, zero, 0},
@@ -382,9 +385,7 @@ func TestNoMediaTimescale(t *testing.T) {
 		{"opus pre-skip, timescale 0", opus, zero, 312},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data := writeTimed(t, tc.cfg, []uint32{1024, 1024, 1024})
-			tc.patch(t, data)
-			r := mustReader(t, data)
+			r := mustReader(t, tc.strip(t, writeTimed(t, tc.cfg, []uint32{1024, 1024, 1024})))
 			if info := r.Info(); info.EncoderDelay != tc.delay || info.Duration != 0 || info.PresentedSamples != 0 {
 				t.Errorf("EncoderDelay, Duration, PresentedSamples = %d, %v, %d, want %d, 0, 0",
 					info.EncoderDelay, info.Duration, info.PresentedSamples, tc.delay)
@@ -529,7 +530,7 @@ func TestResolvePresentationSaturates(t *testing.T) {
 	tr := &track{mdhdTS: 1, edits: []box.ElstEntry{
 		edit(math.MaxUint64, -1), edit(math.MaxUint64, -1), edit(0, 1), edit(0, 1),
 	}}
-	w := resolvePresentation(tr, 1, huge, true)
+	w := resolvePresentation(tr, 1, huge, 48000, true)
 	if w.lead != math.MaxUint64 || w.presented != math.MaxUint64 || w.end != math.MaxUint64 {
 		t.Errorf("lead, presented, end = %d, %d, %d, want all MaxUint64", w.lead, w.presented, w.end)
 	}
@@ -542,7 +543,7 @@ func TestResolvePresentationSaturates(t *testing.T) {
 // with no timing at all has a media end of 0, so an edit's media_time clamps to 0.
 func TestResolvePresentationClampsToMediaEnd(t *testing.T) {
 	tr := &track{edits: []box.ElstEntry{edit(100, 1024)}}
-	if w := resolvePresentation(tr, 1000, nil, false); w.start != 0 {
+	if w := resolvePresentation(tr, 1000, nil, 48000, false); w.start != 0 {
 		t.Errorf("start = %d, want 0", w.start)
 	}
 	// The bound is the summed sample durations, else the mdhd duration.
@@ -561,13 +562,13 @@ func TestResolvePresentationClampsToMediaEnd(t *testing.T) {
 	}
 	for _, b := range bound {
 		bt := &track{mdhdTS: 1000, mdhdDur: b.mdhd, edits: []box.ElstEntry{edit(100, b.media)}}
-		if w := resolvePresentation(bt, 1000, b.runs, false); w.start != b.want {
+		if w := resolvePresentation(bt, 1000, b.runs, 48000, false); w.start != b.want {
 			t.Errorf("%s: start = %d, want %d", b.name, w.start, b.want)
 		}
 	}
 	// The edit's own start is clamped; the Opus fallback start is not.
 	opus := &track{codec: fourccOpus, opusPreSkip: 312, mdhdTS: 48000, mdhdDur: 100}
-	if w := resolvePresentation(opus, 1000, nil, false); w.start != 312 {
+	if w := resolvePresentation(opus, 1000, nil, 48000, false); w.start != 312 {
 		t.Errorf("fallback start = %d, want 312", w.start)
 	}
 }

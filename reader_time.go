@@ -24,11 +24,10 @@ import (
 // seek to 0 selects the first sample a gapless player presents and SeekTime(d)
 // selects the same sample as decoding from the start and dropping EncoderDelay
 // plus d's worth of samples (exactly so when the media timescale equals the sample
-// rate; otherwise tick-to-sample rounding can make the two differ, and a window
-// that starts at the Opus pre-skip starts at the first media tick at or after it,
-// never before). d is rounded to the nearest media tick (halves up), so a time
-// derived from a tick through a float or a truncated nanosecond count still lands
-// on that tick's unit.
+// rate; otherwise tick-to-sample rounding can make the two differ, and an Opus
+// pre-skip is rounded up to a whole media tick). d is rounded to the nearest media
+// tick (halves up), so a time derived from a tick through a float or a truncated
+// nanosecond count still lands on that tick's unit.
 //
 // skip counts samples at Info().SampleRate. It equals the offset in media ticks
 // whenever the media timescale equals the sample rate, which holds for every file

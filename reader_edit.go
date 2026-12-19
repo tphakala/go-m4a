@@ -16,22 +16,22 @@ const unitMediaRate = 0x00010000
 
 // presentation is the one window of the track's media that the edit list
 // presents, resolved once at open. Every value derived from the edit list comes
-// from it: Info.EncoderDelay is start converted to samples, Info.PresentedSamples
-// is the samples from there to end, Info.Duration is presented converted to time,
-// Info.StartOffset is lead converted to time, and SeekTime accepts media tick
-// start+t exactly when start+t < end. For a window SeekTime supports, presented ==
-// end-start; several edits can sum to more, and end then stops at the media end.
-// All values are media ticks except lead, which is in the movie timescale.
+// from it: Info.EncoderDelay is delay, Info.PresentedSamples is the samples from
+// there to end, Info.Duration is presented converted to time, Info.StartOffset is
+// lead converted to time, and SeekTime accepts media tick start+t exactly when
+// start+t < end. For a window SeekTime supports, presented == end-start; several
+// edits can sum to more, and end then stops at the media end. All values are media
+// ticks except delay (samples) and lead (the movie timescale).
 type presentation struct {
 	start     uint64
 	end       uint64
 	presented uint64
 	lead      uint64
 
-	// startFromEdit is true when start is an edit-list media_time, clamped to the
-	// media end, and false when it is the Opus PreSkip rounded up to a media tick.
-	// Info.EncoderDelay then reports the PreSkip as written.
-	startFromEdit bool
+	// delay is start in decoded samples at Info.SampleRate: rounded down from an
+	// edit-list media_time, or the Opus PreSkip as written, which start rounds up
+	// to a media tick.
+	delay uint64
 
 	// seekErr is the ErrUnsupported error SeekTime returns for a non-negative
 	// time, or nil when the track can be time-sought.
@@ -39,10 +39,10 @@ type presentation struct {
 }
 
 // resolvePresentation reduces the track's edit list to one presentation window.
-// runs are the sample durations (stts or trun) and fragmented selects the
-// reading of a zero segment_duration: open-ended on a fragmented stream (this
-// package's own init segment writes it), literal on a plain file, where it
-// presents nothing (ffmpeg does the same).
+// runs are the sample durations (stts or trun), rate is Info.SampleRate and
+// fragmented selects the reading of a zero segment_duration: open-ended on a
+// fragmented stream (this package's own init segment writes it), literal on a plain
+// file, where it presents nothing (ffmpeg does the same).
 //
 // The media end is the summed sample durations, or the mdhd duration when they
 // sum to nothing. The movie header duration is not used: it is in the movie
@@ -56,7 +56,7 @@ type presentation struct {
 // leading empty edits followed by exactly one edit at rate 1.0. For any other shape
 // presented is the sum of the presented lengths of every edit with a media_time
 // >= 0, and seekErr says why SeekTime cannot map time to media.
-func resolvePresentation(tr *track, movieTS uint32, runs []box.SttsRun, fragmented bool) presentation {
+func resolvePresentation(tr *track, movieTS uint32, runs []box.SttsRun, rate int, fragmented bool) presentation {
 	var w presentation
 	mediaEnd := sumTicks(runs)
 	noTiming := tr.mdhdTS == 0 || mediaEnd == 0
@@ -64,7 +64,7 @@ func resolvePresentation(tr *track, movieTS uint32, runs []box.SttsRun, fragment
 		mediaEnd = tr.mdhdDur
 	}
 
-	w.start = fallbackStart(tr)
+	w.start, w.delay = fallbackStart(tr), fallbackDelay(tr)
 	w.end = max(mediaEnd, w.start)
 	w.presented = w.end - w.start
 
@@ -86,7 +86,8 @@ func resolvePresentation(tr *track, movieTS uint32, runs []box.SttsRun, fragment
 			if !haveStart {
 				// A media_time past the media presents nothing either way (editLength
 				// still sees the raw entry and returns 0), so clamping loses nothing.
-				w.start, w.startFromEdit, haveStart = min(uint64(e.MediaTime), mediaEnd), true, true
+				w.start, haveStart = min(uint64(e.MediaTime), mediaEnd), true
+				w.delay = ticksToSamples(w.start, tr.mdhdTS, rate)
 			}
 			w.presented = satAdd(w.presented, editLength(e, mediaEnd, movieTS, tr.mdhdTS, fragmented))
 		}
@@ -183,20 +184,14 @@ func editLength(e box.ElstEntry, mediaEnd uint64, movieTS, mediaTS uint32, fragm
 // and by the sample count on the fragmented path, never an array of cumulative
 // ticks per sample.
 func (rd *Reader) setPresentation(tr *track, movieTS uint32, runs []box.SttsRun, fragmented bool) {
-	w := resolvePresentation(tr, movieTS, runs, fragmented)
+	w := resolvePresentation(tr, movieTS, runs, rd.info.SampleRate, fragmented)
 	rd.timeRuns = runs
 	rd.timescale = tr.mdhdTS
 	rd.window = w
-	// fillFormatInfo has set info.SampleRate by now on both paths. The Opus
-	// pre-skip is reported as written, not as the rounded tick the window starts at.
-	delay := fallbackDelay(tr)
-	if w.startFromEdit {
-		delay = ticksToSamples(w.start, tr.mdhdTS, rd.info.SampleRate)
-	}
-	rd.info.EncoderDelay = int64(min(delay, math.MaxInt64))
-	// Both edges round down, so the count ends inside the declared media. An empty
-	// window keeps nothing, even where a coarse tick puts its start past the
-	// pre-skip; without a timescale end is 0 and the pre-skip is not.
+	rd.info.EncoderDelay = int64(min(w.delay, math.MaxInt64))
+	// Both edges round down, so the count ends inside the declared media. The guard
+	// keeps an empty window at 0 when its rounded-up start is past the pre-skip; the
+	// max covers a zero timescale, where end is 0 but the pre-skip is not.
 	if w.presented > 0 {
 		end := int64(min(ticksToSamples(w.end, tr.mdhdTS, rd.info.SampleRate), math.MaxInt64))
 		rd.info.PresentedSamples = max(end-rd.info.EncoderDelay, 0)

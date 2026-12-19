@@ -474,10 +474,8 @@ func (w *Writer) Close() error {
 	// A delay longer than the media trims everything and puts the edit past the end
 	// of the track, so a value the caller chose is a mistake. The codec's default is
 	// exempt, left at zero or spelled out: a clip shorter than its priming is valid.
-	if delay := w.resolveDelay(w.encoderDelay); delay != w.defaultDelay {
-		if media := w.mediaDuration(); uint64(delay) > media {
-			return fmt.Errorf("go-m4a: Close: encoder delay of %d samples exceeds the %d samples of media written", delay, media)
-		}
+	if delay := w.resolveDelay(w.encoderDelay); delay != w.defaultDelay && uint64(delay) > w.mediaDuration() {
+		return fmt.Errorf("go-m4a: Close: encoder delay of %d samples exceeds the %d samples of media written", delay, w.mediaDuration())
 	}
 
 	// Overwrite the 8-byte mdat largesize in place: header size + payload.
