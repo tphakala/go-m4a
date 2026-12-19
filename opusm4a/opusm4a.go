@@ -287,9 +287,9 @@ func DecodeInterleavedLimit(r io.ReadSeeker, maxBytes int) ([]byte, m4a.Info, er
 
 // DecodeStream opens an Opus .mp4 and decodes it one packet at a time, handing
 // each packet's interleaved little-endian 16-bit PCM to fn. It accumulates
-// nothing, so a stream of any length decodes in the memory of a single packet plus
-// the decoder state, which is what makes it the shape to reach for with input the
-// caller did not produce. The state depends on the file's streams, not on its
+// no audio: it holds a single packet, the decoder state and the sample tables of the
+// m4a.Reader (a few bytes per packet), which is what makes it the shape to reach for
+// with input the caller did not produce. The state depends on the file's streams, not on its
 // length: about 0.1 MB for stereo, about 0.3 MB for 5.1, and about 0.5 MB for the
 // most a file can ask for, 8 mono streams. The PCM has the same channel order, priming
 // and padding DecodeInterleaved returns, so the same Info.EncoderDelay and
