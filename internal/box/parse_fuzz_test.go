@@ -5,6 +5,7 @@ package box
 import (
 	"encoding/binary"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -165,7 +166,7 @@ func FuzzParseDops(f *testing.F) {
 	// the same body with the last mapping entry missing.
 	surround := []byte{0, 6, 1, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 1, 4, 2, 0, 4, 1, 2, 3, 5}
 	f.Add(surround)
-	f.Add(surround[:len(surround)-1])
+	f.Add(slices.Clip(surround[:len(surround)-1])) // clipped, so reading past the end panics
 
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		defer noPanic(t, payload)
