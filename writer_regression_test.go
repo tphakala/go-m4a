@@ -209,6 +209,7 @@ func TestCloseRejectsEditPastMedia(t *testing.T) {
 		{"media length ends at the media", aac, 0, 1024, 2048, true},
 		{"media length after a default delay longer than the clip", opus, 0, 1, 120, false},
 		{"media length MaxInt64", aac, 0, math.MaxInt64, 2048, false},
+		{"NoEdit writes no edit list so media length is not checked", aac, NoEdit, 4096, 2048, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.cfg.EncoderDelay = tc.delay
