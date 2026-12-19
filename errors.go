@@ -35,8 +35,8 @@ var (
 	ErrUnsupported = errors.New("go-m4a: unsupported container")
 
 	// ErrClosed is returned by WriteFrame, SetSTREAMINFO and Close once a Close has
-	// begun finalizing the file. The exception is Close itself after a failed write,
-	// which can be retried until it succeeds; see Writer.Close.
+	// begun finalizing the file. The exception is Close itself after a failed Seek
+	// or Write, which can be retried until it succeeds; see Writer.Close.
 	ErrClosed = errors.New("go-m4a: writer is closed")
 
 	// ErrDecodeLimit indicates that a decode was stopped because its output would
