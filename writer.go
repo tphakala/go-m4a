@@ -8,9 +8,8 @@
 // There are two writers. Writer produces a plain ftyp|mdat|moov file and needs an
 // io.WriteSeeker, because the mdat size is patched at Close. InitSegment and
 // FragmentWriter produce fragmented (CMAF) output for live HLS or DASH: they only
-// ever append, so they can write to a byte slice or a socket. Reading is
-// non-fragmented only, so the package writes a shape Reader deliberately rejects
-// with ErrUnsupported.
+// ever append, so they can write to a byte slice or a socket. Reader reads both
+// shapes.
 //
 // The public surface is stdlib-only; the codec bridges (aacm4a, opusm4a, flacm4a)
 // are optional subpackages. The ISO-BMFF byte mechanics live in the internal/box

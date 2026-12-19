@@ -65,15 +65,16 @@ type Info struct {
 
 	// PresentedSamples is the number of decoded samples per channel, at SampleRate,
 	// to keep after skipping EncoderDelay: the presented audio, without the trailing
-	// padding when the edit list excludes it. It is 0 when the window is empty or
-	// the file declares no media timescale or no media length. When the media
-	// timescale differs from SampleRate, both edges round down to a sample, so the
-	// count can differ slightly from Duration at SampleRate and SeekTime can land on
-	// the sample after the last one kept. The decoder may return fewer samples than
-	// the file declares, so bound both fields by its output. For an edit list that
-	// SeekTime does not support, it is the sum of the edits taken from the start of
-	// the first one and cut at the media end, and skip-and-keep does not reproduce
-	// the presentation.
+	// padding when the edit list excludes it. It is 0 when the file declares no
+	// media timescale or no media length, or when the window is empty, which for an
+	// Opus file without an edit list includes media that ends less than one media
+	// tick after the pre-skip. When the media timescale differs from SampleRate,
+	// both edges round down to a sample, so the count can differ slightly from
+	// Duration at SampleRate and SeekTime can land on the sample after the last one
+	// kept. The decoder may return fewer samples than the file declares, so bound
+	// both fields by its output. For an edit list that SeekTime does not support, it
+	// is the sum of the edits taken from the start of the first one and cut at the
+	// media end, and skip-and-keep does not reproduce the presentation.
 	PresentedSamples int64
 
 	// Duration is the presented media length from the edit list window, excluding
