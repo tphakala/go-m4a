@@ -272,24 +272,57 @@ func ParseAudioSampleEntry(payload []byte) (channels uint16, sampleRate uint32, 
 	return channels, sampleRate, childOffset, nil
 }
 
+// Dops holds the fields of an OpusSpecificBox (dOps) body, without the OutputGain,
+// which nothing here applies.
+type Dops struct {
+	Channels        uint8 // OutputChannelCount
+	PreSkip         uint16
+	InputSampleRate uint32
+	MappingFamily   uint8 // ChannelMappingFamily
+
+	// table is everything after the fixed fields, aliasing the parsed payload. It is
+	// kept unexported because its length is not checked here; ChannelMapping does that.
+	table []byte
+}
+
 // ParseDops decodes the OpusSpecificBox (dOps) body carried by an Opus sample
 // entry, per the Encapsulation of Opus in ISOBMFF. It reads the fixed fields:
 // Version(1) OutputChannelCount(1) PreSkip(2) InputSampleRate(4) OutputGain(2)
-// ChannelMappingFamily(1). A non-zero mapping family is followed by a channel
-// mapping table, which the reader does not need for frame extraction and ignores.
-// It rejects a version other than 0.
-func ParseDops(payload []byte) (channels uint8, preSkip uint16, inputSampleRate uint32, err error) {
+// ChannelMappingFamily(1). It rejects a version other than 0.
+//
+// A non-zero mapping family is followed by a channel mapping table. ParseDops does
+// not check it, not even that it is there, because the reader does not need it to
+// extract frames: a file with a family or a table no decoder accepts still demuxes.
+func ParseDops(payload []byte) (Dops, error) {
 	const fixed = 11
 	if len(payload) < fixed {
-		return 0, 0, 0, fmt.Errorf("dOps: %d bytes, need %d: %w", len(payload), fixed, errParse)
+		return Dops{}, fmt.Errorf("dOps: %d bytes, need %d: %w", len(payload), fixed, errParse)
 	}
 	if payload[0] != 0 {
-		return 0, 0, 0, fmt.Errorf("dOps version %d unsupported: %w", payload[0], errParse)
+		return Dops{}, fmt.Errorf("dOps version %d unsupported: %w", payload[0], errParse)
 	}
-	channels = payload[1]
-	preSkip = binary.BigEndian.Uint16(payload[2:])
-	inputSampleRate = binary.BigEndian.Uint32(payload[4:])
-	return channels, preSkip, inputSampleRate, nil
+	return Dops{
+		Channels:        payload[1],
+		PreSkip:         binary.BigEndian.Uint16(payload[2:]),
+		InputSampleRate: binary.BigEndian.Uint32(payload[4:]),
+		MappingFamily:   payload[10],
+		table:           payload[fixed:],
+	}, nil
+}
+
+// ChannelMapping splits the channel mapping table of a family 1, 2 or 255 dOps
+// into StreamCount(1) CoupledCount(1) ChannelMapping(OutputChannelCount). Family 0
+// has no table, and family 3 has a demixing matrix in its place. It checks only that
+// the table is complete; the counts and entries are returned as written, and the
+// decoder built from them judges whether they describe a layout. mapping aliases the
+// payload given to ParseDops.
+func (d Dops) ChannelMapping() (streams, coupled int, mapping []byte, err error) {
+	const counts = 2
+	need := counts + int(d.Channels)
+	if len(d.table) < need {
+		return 0, 0, nil, fmt.Errorf("dOps channel mapping table: %d bytes, need %d for %d channels: %w", len(d.table), need, d.Channels, errParse)
+	}
+	return int(d.table[0]), int(d.table[1]), d.table[counts:need], nil
 }
 
 // ParseDfla extracts the raw STREAMINFO metadata block body from a FLACSpecificBox

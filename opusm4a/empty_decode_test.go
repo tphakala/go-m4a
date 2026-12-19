@@ -9,24 +9,48 @@ import (
 	"github.com/tphakala/go-m4a/internal/box"
 )
 
-// buildEmptyOpusFile assembles a structurally valid Opus .mp4 whose track carries
-// no access units: the sample tables are all empty and there is no mdat payload.
-// This package's own writer refuses to close such a file, so it can only arrive
-// from a foreign muxer; the dOps carries real fields so the decoder still builds.
-func buildEmptyOpusFile(t *testing.T) []byte {
-	t.Helper()
-	const (
-		sampleRate = 48000
-		channels   = 1
-		preSkip    = 312
-	)
+// dopsBody returns a dOps body with a pre-skip of 312 and the given channel count,
+// mapping family and channel mapping table (StreamCount, CoupledCount, then one
+// entry per channel).
+func dopsBody(channels, family byte, table ...byte) []byte {
+	return append([]byte{0, channels, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, family}, table...)
+}
 
-	dOps := box.AppendDops(nil, channels, preSkip, sampleRate)
-	stbl := box.AppendStsdEntry(nil, box.AppendOpusEntry(nil, channels, sampleRate, dOps))
-	stbl = box.AppendSttsRuns(stbl, nil)
-	stbl = box.AppendStsc(stbl, 1, 0, 1)
-	stbl = box.AppendStsz(stbl, nil)
-	stbl = box.AppendStco(stbl, nil)
+// buildOpusFile assembles an Opus .mp4 by hand, one access unit of dur samples per
+// packet, because this package's own writer refuses both a track with no frames and
+// any dOps other than a family 0 one. dops is the dOps body. The sample entry always
+// states 2 channels, which a nonzero dOps count overrides. Each more adds an stsd box
+// holding an Opus entry with that channel count and no dOps.
+func buildOpusFile(t *testing.T, dops []byte, dur int, packets [][]byte, more ...uint16) []byte {
+	t.Helper()
+	out := box.AppendFtyp(nil, box.NewFourCC("M4A "), 0, box.NewFourCC("M4A "), box.NewFourCC("isom"))
+
+	// One chunk holds every packet; with no packets there is no mdat and no chunk.
+	sizes := make([]uint32, len(packets))
+	for i, pkt := range packets {
+		sizes[i] = uint32(len(pkt))
+	}
+	var runs []box.SttsRun
+	var offsets []uint32
+	if len(packets) > 0 {
+		payload := bytes.Join(packets, nil)
+		out = box.AppendBoxHeader(out, uint32(8+len(payload)), box.NewFourCC("mdat"))
+		runs = []box.SttsRun{{Count: uint32(len(packets)), Delta: uint32(dur)}}
+		offsets = []uint32{uint32(len(out))}
+		out = append(out, payload...)
+	}
+	mediaLength := uint64(dur * len(packets))
+
+	dopsBox := box.AppendBoxHeader(nil, uint32(8+len(dops)), box.NewFourCC("dOps"))
+	dopsBox = append(dopsBox, dops...)
+	stbl := box.AppendStsdEntry(nil, box.AppendOpusEntry(nil, 2, opusRate, dopsBox))
+	for _, channels := range more {
+		stbl = box.AppendStsdEntry(stbl, box.AppendOpusEntry(nil, channels, opusRate, nil))
+	}
+	stbl = box.AppendSttsRuns(stbl, runs)
+	stbl = box.AppendStsc(stbl, 1, uint32(len(packets)), 1)
+	stbl = box.AppendStsz(stbl, sizes)
+	stbl = box.AppendStco(stbl, offsets)
 
 	var minf []byte
 	minf = box.AppendSmhd(minf)
@@ -34,18 +58,16 @@ func buildEmptyOpusFile(t *testing.T) []byte {
 	minf = box.AppendStbl(minf, stbl)
 
 	var mdia []byte
-	mdia = box.AppendMdhd(mdia, sampleRate, 0)
+	mdia = box.AppendMdhd(mdia, opusRate, mediaLength)
 	mdia = box.AppendHdlr(mdia, box.NewFourCC("soun"), "SoundHandler")
 	mdia = box.AppendMinf(mdia, minf)
 
 	var trak []byte
-	trak = box.AppendTkhd(trak, 1, 0)
+	trak = box.AppendTkhd(trak, 1, mediaLength)
 	trak = box.AppendMdia(trak, mdia)
 
-	moov := box.AppendMvhd(nil, sampleRate, 0)
+	moov := box.AppendMvhd(nil, opusRate, mediaLength)
 	moov = box.AppendTrak(moov, trak)
-
-	out := box.AppendFtyp(nil, box.NewFourCC("M4A "), 0, box.NewFourCC("M4A "), box.NewFourCC("isom"))
 	return box.AppendMoov(out, moov)
 }
 
@@ -55,7 +77,7 @@ func buildEmptyOpusFile(t *testing.T) []byte {
 // absent. Reachable only from a foreign file, since the writer will not produce
 // one.
 func TestDecodeInterleavedEmptyReturnsNil(t *testing.T) {
-	file := buildEmptyOpusFile(t)
+	file := buildOpusFile(t, dopsBody(1, 0), 0, nil)
 
 	pcm, info, err := DecodeInterleaved(bytes.NewReader(file))
 	if err != nil {

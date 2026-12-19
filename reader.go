@@ -22,7 +22,10 @@ type Info struct {
 	// the ASC does not carry an explicit rate, the mp4a AudioSampleEntry.
 	SampleRate int
 
-	// Channels is the channel count, normally 1 (mono) or 2 (stereo).
+	// Channels is the channel count the file declares, normally 1 (mono) or 2
+	// (stereo). FLAC and surround Opus have more; for Opus it is normally the
+	// dOps count. NewReader does not cap it, and a malformed file can declare up to
+	// 65535 whatever the codec, so check it before sizing anything by it.
 	Channels int
 
 	// Codec identifies the audio codec of the selected track: CodecAACLC,
@@ -45,6 +48,10 @@ type Info struct {
 	// the OpusSpecificBox (dOps) body for Opus, or the FLAC STREAMINFO metadata
 	// block for FLAC. It is what a codec bridge passes to its decoder. Info returns
 	// a fresh copy.
+	//
+	// A dOps body whose channel mapping family (byte 10) is not 0 includes the
+	// channel mapping table that follows the family. The reader checks neither, so a
+	// decoder has to.
 	CodecConfig []byte
 
 	// FrameCount is the number of access units (MP4 "samples") in the track.
@@ -662,14 +669,14 @@ func parseOpusConfig(children []byte, tr *track) error {
 	if !found {
 		return nil
 	}
-	chs, preSkip, _, err := box.ParseDops(dops)
+	d, err := box.ParseDops(dops)
 	if err != nil {
 		return err
 	}
-	tr.opusPreSkip = preSkip
+	tr.opusPreSkip = d.PreSkip
 	tr.codecConfig = dops // the dOps body
-	if chs != 0 {
-		tr.seChannels = uint16(chs) // dOps OutputChannelCount is authoritative
+	if d.Channels != 0 {
+		tr.seChannels = uint16(d.Channels) // dOps OutputChannelCount is authoritative
 	}
 	return nil
 }

@@ -19,12 +19,12 @@ func TestAppendDopsMatchesFFmpeg(t *testing.T) {
 		t.Errorf("AppendDops = %x, want %x", got, want)
 	}
 	// Round-trip through the parser.
-	ch, preSkip, rate, err := ParseDops(got[8:])
+	d, err := ParseDops(got[8:])
 	if err != nil {
 		t.Fatalf("ParseDops: %v", err)
 	}
-	if ch != 1 || preSkip != 312 || rate != 48000 {
-		t.Errorf("ParseDops = (ch %d, preSkip %d, rate %d), want (1, 312, 48000)", ch, preSkip, rate)
+	if d.Channels != 1 || d.PreSkip != 312 || d.InputSampleRate != 48000 || d.MappingFamily != 0 {
+		t.Errorf("ParseDops = %+v, want 1 channel, pre-skip 312, 48000 Hz, family 0", d)
 	}
 }
 
@@ -39,7 +39,7 @@ func TestParseDopsMalformed(t *testing.T) {
 		"bad version": badVersion,
 	}
 	for name, in := range cases {
-		if _, _, _, err := ParseDops(in); err == nil {
+		if _, err := ParseDops(in); err == nil {
 			t.Errorf("%s (%d bytes): ParseDops returned nil error, want a parse error", name, len(in))
 		}
 	}

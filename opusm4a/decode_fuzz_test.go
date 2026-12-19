@@ -29,7 +29,7 @@ import (
 // here may be an upstream go-opus bug rather than a go-m4a one; the target still
 // owns go-m4a's contract regardless.
 func FuzzDecodeInterleaved(f *testing.F) {
-	for _, name := range []string{"opus_mono48k.mp4", "opus_stereo48k.mp4"} {
+	for _, name := range []string{"opus_mono48k.mp4", "opus_stereo48k.mp4", "opus_surround51_48k.mp4"} {
 		path := filepath.Join("..", "testdata", "interop", name)
 		if b, err := os.ReadFile(path); err == nil {
 			f.Add(b)
