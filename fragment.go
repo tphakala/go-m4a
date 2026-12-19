@@ -82,7 +82,7 @@ const (
 // zero, since there would be nothing to trim. The entry uses segment_duration 0,
 // the open-ended form used by fragmented-MP4 packagers for a track whose duration
 // is not yet known; it is a de-facto convention rather than a normative rule, and
-// ffmpeg's HLS fMP4 packager emits exactly the same (0, 0) shape.
+// ffmpeg's HLS fMP4 packager writes the same segment_duration.
 //
 // Note that ffmpeg's HLS fMP4 packager writes an edit list that trims nothing
 // (media_time 0), and its plain fragmented path (-movflags +empty_moov) writes no
