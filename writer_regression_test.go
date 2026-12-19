@@ -126,6 +126,15 @@ func TestWriterCloseSeekRetry(t *testing.T) {
 		t.Fatalf("Close with a failing seek = %v, want wrapped errInjectedSeek", err)
 	}
 
+	// Finalizing has moved the stream position, so nothing may be added before the
+	// retry.
+	if err := w.WriteFrame(frames[0]); !errors.Is(err, ErrClosed) {
+		t.Errorf("WriteFrame after a Close that failed finalizing = %v, want ErrClosed", err)
+	}
+	if err := w.SetSTREAMINFO(flacStreamInfo(48000, 1)); !errors.Is(err, ErrClosed) {
+		t.Errorf("SetSTREAMINFO after a Close that failed finalizing = %v, want ErrClosed", err)
+	}
+
 	// The retry seeks succeed, so Close finalizes cleanly.
 	if err := w.Close(); err != nil {
 		t.Fatalf("Close retry: %v", err)
@@ -227,6 +236,62 @@ func TestCloseRejectsEditPastMedia(t *testing.T) {
 			if !tc.ok && !errors.Is(err, ErrOutOfRange) {
 				t.Errorf("Close = %v, want ErrOutOfRange", err)
 			}
+		})
+	}
+}
+
+// TestCloseRefusalKeepsWriterUsable covers every reason Close refuses to start. A
+// refusal, even repeated, must leave the stream untouched and the writer open, so
+// the caller can supply what was missing and finish with every frame intact.
+func TestCloseRefusalKeepsWriterUsable(t *testing.T) {
+	aac := func(delay int, mediaLength int64) WriterConfig {
+		return WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k, EncoderDelay: delay, MediaLength: mediaLength}
+	}
+	for _, tc := range []struct {
+		name   string
+		cfg    WriterConfig
+		before int // frames written before the refused Close; one more follows it
+	}{
+		{"no frames", aac(0, 0), 0},
+		{"no STREAMINFO", WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1}, 1},
+		{"encoder delay past the media", aac(1500, 0), 1},
+		{"media length past the media", aac(0, 1000), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames := synthFrames(tc.before + 1)
+			ws := &testutil.WriteSeeker{}
+			w, err := NewWriter(ws, tc.cfg)
+			if err != nil {
+				t.Fatalf("NewWriter: %v", err)
+			}
+			for i, au := range frames[:tc.before] {
+				if err := w.WriteFrameDuration(au, 1024); err != nil {
+					t.Fatalf("WriteFrameDuration %d: %v", i, err)
+				}
+			}
+
+			written := bytes.Clone(ws.Bytes())
+			for i := range 2 {
+				if err := w.Close(); err == nil || errors.Is(err, ErrClosed) {
+					t.Fatalf("Close %d = %v, want a refusal other than ErrClosed", i, err)
+				}
+			}
+			if !bytes.Equal(ws.Bytes(), written) {
+				t.Error("a refused Close changed the stream")
+			}
+
+			if tc.cfg.Codec == CodecFLAC {
+				if err := w.SetSTREAMINFO(flacStreamInfo(44100, 1)); err != nil {
+					t.Fatalf("SetSTREAMINFO after a refused Close: %v", err)
+				}
+			}
+			if err := w.WriteFrameDuration(frames[tc.before], 1024); err != nil {
+				t.Fatalf("WriteFrameDuration after a refused Close: %v", err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatalf("Close once corrected: %v", err)
+			}
+			assertFramesRoundTrip(t, mustReader(t, ws.Bytes()), frames)
 		})
 	}
 }

@@ -418,14 +418,6 @@ func TestCloseWithoutFrames(t *testing.T) {
 	if err := w.Close(); err == nil {
 		t.Fatal("Close with no frames succeeded, want error")
 	}
-
-	// A refused Close has written nothing, so the writer is still usable.
-	if err := w.WriteFrame([]byte{1, 2, 3}); err != nil {
-		t.Fatalf("WriteFrame after a refused Close: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Errorf("Close after writing a frame: %v", err)
-	}
 }
 
 // TestWriterEditListOnlyWhenNeeded pins when the plain writer emits an edit list:
