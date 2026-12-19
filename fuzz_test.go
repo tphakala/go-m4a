@@ -185,8 +185,22 @@ func FuzzReader(f *testing.F) {
 		// window is not empty. The rounding argument needs a media timescale of at
 		// most 5e8 and a Duration that did not saturate.
 		info := r.Info()
-		if info.Duration < 0 || info.StartOffset < 0 || info.EncoderDelay < 0 {
-			t.Errorf("negative Duration %v, StartOffset %v or EncoderDelay %d", info.Duration, info.StartOffset, info.EncoderDelay)
+		if info.Duration < 0 || info.StartOffset < 0 || info.EncoderDelay < 0 || info.PresentedSamples < 0 {
+			t.Errorf("negative Duration %v, StartOffset %v, EncoderDelay %d or PresentedSamples %d",
+				info.Duration, info.StartOffset, info.EncoderDelay, info.PresentedSamples)
+		}
+		// Skip-and-keep stays inside the samples the timing table declares (a sum of 0
+		// leaves only the mdhd duration, which the Reader does not keep), and an empty
+		// window keeps nothing.
+		if info.PresentedSamples > 0 {
+			end := info.EncoderDelay + info.PresentedSamples
+			sum := sumTicks(r.timeRuns)
+			if declared := ticksToSamples(sum, r.timescale, info.SampleRate); end < 0 || (sum > 0 && uint64(end) > declared) {
+				t.Errorf("EncoderDelay %d + PresentedSamples %d is past the %d declared samples", info.EncoderDelay, info.PresentedSamples, declared)
+			}
+			if info.Duration == 0 && r.timescale <= 5e8 {
+				t.Errorf("PresentedSamples %d with Duration 0", info.PresentedSamples)
+			}
 		}
 		if _, _, zerr := r.SeekTime(0); !errors.Is(zerr, ErrUnsupported) && r.timescale <= 5e8 && info.Duration < math.MaxInt64 {
 			if _, _, derr := r.SeekTime(info.Duration); !errors.Is(derr, ErrOutOfRange) {

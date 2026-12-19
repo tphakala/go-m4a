@@ -180,6 +180,9 @@ type WriterConfig struct {
 	// list. Zero uses the codec's default priming (DefaultEncoderDelay, 1024, for
 	// AAC-LC; the resolved OpusPreSkip, default 312, for Opus; 0 for FLAC); NoEdit
 	// writes no edit list at all; a positive value trims exactly that many samples.
+	// Writer.Close refuses a value other than the codec's default that exceeds the
+	// media written. The fragmented writers cannot check it, because the init segment
+	// precedes the media: such a stream presents nothing until it outgrows the delay.
 	EncoderDelay int
 
 	// MediaLength, when greater than zero, is the number of PCM samples per
@@ -439,8 +442,9 @@ func (w *Writer) SetSTREAMINFO(streamInfo []byte) error {
 // Close finalizes the file: it patches the streamed mdat largesize, seeks past
 // the payload, and writes the moov metadata (mvhd, trak with tkhd, optional
 // edts/elst, and mdia down to the sample tables). It reports an error if no
-// frames were written or a write fails. After a successful Close a second call
-// returns ErrClosed. A Close that fails on a transient Seek or Write may be
+// frames were written, if WriterConfig.EncoderDelay exceeds the media written (the
+// codec's default is exempt), or if a write fails. After a successful Close a second
+// call returns ErrClosed. Only a Close that fails on a transient Seek or Write can be
 // retried (WriteFrame stays rejected in between); a Close after a failed
 // WriteFrame returns that latched error and writes nothing.
 func (w *Writer) Close() error {
@@ -465,6 +469,13 @@ func (w *Writer) Close() error {
 	// building a dfLa box around a zero-length block.
 	if w.codec == CodecFLAC && len(w.streamInfo) != flacStreamInfoLen {
 		return errors.New("go-m4a: Close: FLAC track has no STREAMINFO; call SetSTREAMINFO before Close")
+	}
+
+	// A delay longer than the media trims everything and puts the edit past the end
+	// of the track, so a value the caller chose is a mistake. The codec's default is
+	// exempt, left at zero or spelled out: a clip shorter than its priming is valid.
+	if delay := w.resolveDelay(w.encoderDelay); delay != w.defaultDelay && uint64(delay) > w.mediaDuration() {
+		return fmt.Errorf("go-m4a: Close: encoder delay of %d samples exceeds the %d samples of media written", delay, w.mediaDuration())
 	}
 
 	// Overwrite the 8-byte mdat largesize in place: header size + payload.
@@ -576,8 +587,8 @@ func (w *Writer) buildMoov() []byte {
 		if w.mediaLength > 0 {
 			segmentDuration = uint64(w.mediaLength)
 		} else {
-			// Post-priming samples. Clamp at zero so a delay larger than the
-			// media (a misconfiguration) never wraps the unsigned field.
+			// Post-priming samples. Clamp at zero so a default delay larger than the
+			// media (Close refuses any other) never wraps the unsigned field.
 			presented := int64(mediaDuration) - int64(delay)
 			if presented < 0 {
 				presented = 0

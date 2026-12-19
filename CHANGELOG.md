@@ -6,9 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `Info.PresentedSamples`: the number of decoded samples per channel to keep after skipping `Info.EncoderDelay`. Use it to trim decoded audio instead of rescaling `Info.Duration`, which loses a sample on many lengths when the product is truncated.
+
 ### Changed
 
+- `Writer.Close` returns an error when `WriterConfig.EncoderDelay` exceeds the media written, instead of writing an edit list that starts past the end of the track and presents nothing. The codec's default delay is exempt, so a clip shorter than its priming can still be written.
 - The bridges now build against go-flac v1.5.0 and go-opus v1.5.0, and `github.com/tphakala/simd` moves to v1.19.0. Encoded output is unchanged.
+
+### Fixed
+
+- For an Opus file without an edit list whose media timescale is not 48000, `Info.Duration` and `Reader.SeekTime` took the 48 kHz pre-skip as media ticks and trimmed the wrong length. The pre-skip is now converted, rounding up to a whole tick.
+- `Info.EncoderDelay` reported raw ticks for an edit list in a file with no media timescale (an `mdhd` timescale of 0, or no `mdhd`). It now reads 0, as `Info.Duration` already did.
 
 ## [0.9.0] - 2026-11-15
 

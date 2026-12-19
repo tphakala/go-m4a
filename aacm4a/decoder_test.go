@@ -117,7 +117,7 @@ func TestSeekTimeBitExact(t *testing.T) {
 			f := exactFixture(t, tc.rate, tc.channels)
 			want := linear(t, f.data)
 			d, info := newSeekable(t, f.data)
-			presented := presentedSamples(info)
+			presented := info.PresentedSamples
 			for _, n := range []int64{0, 1, 1023, 1024, 1025, presented / 2, presented - 1} {
 				if err := d.SeekTime(sampleTime(n, tc.rate)); err != nil {
 					t.Fatalf("SeekTime(%d samples): %v", n, err)
@@ -172,7 +172,7 @@ func TestSeekableDecoderSeekSequence(t *testing.T) {
 			for seed := uint64(1); seed <= 8; seed++ {
 				rng := rand.New(rand.NewPCG(seed, seed*977)) //nolint:gosec // G404: a fixed-seed operation script, not a security boundary.
 				d, info := newSeekable(t, f.data)
-				presented := presentedSamples(info)
+				presented := info.PresentedSamples
 				fc := int64(info.FrameCount)
 				pos := int64(0)
 				for op := range 200 {
@@ -458,7 +458,7 @@ func TestSeekableDecoderFragmented(t *testing.T) {
 		}
 		requireSame(t, "remainder after SeekSample", got, want[target*frameBytes(&f):])
 	}
-	presented := presentedSamples(info)
+	presented := info.PresentedSamples
 	for _, n := range []int64{0, 1, 1025, presented / 2, presented - 1} {
 		if err := d.SeekTime(sampleTime(n, 48000)); err != nil {
 			t.Fatalf("SeekTime(%d samples): %v", n, err)

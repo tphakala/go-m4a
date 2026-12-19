@@ -176,13 +176,9 @@ func TestSeekTimeInteropFixtures(t *testing.T) {
 			// Info().Duration is the first instant past the presented window, so
 			// SeekTime refuses it and accepts the tick before it.
 			probes := append(slices.Clone(tc.probes), probe{d: r.Info().Duration, oor: true})
-			if dur := r.Info().Duration; dur > 0 {
-				// Duration is a floor, so round its tick count up to get the window length.
-				presented := (uint64(dur)*uint64(r.timescale) + uint64(time.Second) - 1) / uint64(time.Second)
-				last := tickToDuration(presented-1, r.timescale)
-				if _, _, err := r.SeekTime(last); err != nil {
-					t.Errorf("SeekTime(Duration - 1 tick = %v): %v", last, err)
-				}
+			last := tickToDuration(uint64(r.Info().PresentedSamples-1), r.timescale)
+			if _, _, err := r.SeekTime(last); err != nil {
+				t.Errorf("SeekTime(Duration - 1 tick = %v): %v", last, err)
 			}
 			for _, p := range probes {
 				s, k, err := r.SeekTime(p.d)
@@ -622,7 +618,7 @@ func TestTicksToSamples(t *testing.T) {
 		want      uint64
 	}{
 		{"equal", 1234, 48000, 48000, 1234},
-		{"zero timescale", 1234, 0, 48000, 1234},
+		{"zero timescale", 1234, 0, 48000, 0},
 		{"zero rate", 1234, 48000, 0, 1234},
 		{"rounds down", 101, 32000, 16000, 50},
 		{"scales up", 100, 16000, 48000, 300},

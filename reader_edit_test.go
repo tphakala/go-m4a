@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -111,14 +112,8 @@ func TestPresentationWindow(t *testing.T) {
 		durs[i] = unit
 	}
 	cfg := WriterConfig{SampleRate: 16000, Channels: 1, ASC: ascMono16k}
-	plain := writeTimed(t, cfg, durs)
-	frag := func() []byte {
-		seg := make([]fragAU, nUnits)
-		for i := range seg {
-			seg[i] = fragAU{au: []byte{byte(i), 0, 1}, dur: unit}
-		}
-		return buildFragmentedStream(t, cfg, [][]fragAU{seg})
-	}()
+	layouts := bothLayouts(t, cfg, durs)
+	plain, frag := layouts["plain"], layouts["fragmented"]
 
 	dwell := edit(seg, mt)
 	dwell.MediaRate = 0
@@ -218,6 +213,9 @@ func TestPresentationWindow(t *testing.T) {
 				if wantDur := ticks16k(want.dur); info.Duration != wantDur {
 					t.Errorf("Duration = %v, want %v", info.Duration, wantDur)
 				}
+				if info.PresentedSamples != int64(want.dur) {
+					t.Errorf("PresentedSamples = %d, want %d", info.PresentedSamples, want.dur)
+				}
 				if wantOff := ticks16k(want.lead); info.StartOffset != wantOff {
 					t.Errorf("StartOffset = %v, want %v", info.StartOffset, wantOff)
 				}
@@ -246,12 +244,29 @@ func TestPresentationWindow(t *testing.T) {
 // media ticks than the PreSkip, the presented length is 0, not a wrapped value.
 func TestOpusShorterThanPreSkip(t *testing.T) {
 	cfg := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312, EncoderDelay: NoEdit}
-	r := mustReader(t, writeTimed(t, cfg, []uint32{120}))
-	if info := r.Info(); info.Duration != 0 || info.EncoderDelay != 312 {
-		t.Errorf("Duration = %v, EncoderDelay = %d, want 0 and 312", info.Duration, info.EncoderDelay)
+	for layout, data := range bothLayouts(t, cfg, []uint32{120}) {
+		r := mustReader(t, data)
+		if info := r.Info(); info.Duration != 0 || info.EncoderDelay != 312 || info.PresentedSamples != 0 {
+			t.Errorf("%s: Duration, EncoderDelay, PresentedSamples = %v, %d, %d, want 0, 312, 0",
+				layout, info.Duration, info.EncoderDelay, info.PresentedSamples)
+		}
+		if _, _, err := r.SeekTime(0); !errors.Is(err, ErrOutOfRange) {
+			t.Errorf("%s: SeekTime(0) err = %v, want ErrOutOfRange", layout, err)
+		}
 	}
-	if _, _, err := r.SeekTime(0); !errors.Is(err, ErrOutOfRange) {
-		t.Errorf("SeekTime(0) err = %v, want ErrOutOfRange", err)
+}
+
+// bothLayouts writes units of the given durations as a plain file and as a
+// fragmented stream of one segment.
+func bothLayouts(t *testing.T, cfg WriterConfig, durs []uint32) map[string][]byte {
+	t.Helper()
+	seg := make([]fragAU, len(durs))
+	for i, d := range durs {
+		seg[i] = fragAU{au: []byte{byte(i), 0, 1}, dur: d}
+	}
+	return map[string][]byte{
+		"plain":      writeTimed(t, cfg, durs),
+		"fragmented": buildFragmentedStream(t, cfg, [][]fragAU{seg}),
 	}
 }
 
@@ -272,28 +287,138 @@ func setMediaTimescale(tb testing.TB, data []byte, ts uint32) {
 // media_time is rescaled, rounding down like SeekTime's skip, and the Opus PreSkip
 // (already in 48 kHz samples) is not.
 func TestEncoderDelayIsInSamples(t *testing.T) {
-	t.Run("edit list rescaled", func(t *testing.T) {
-		// 16 kHz samples at a 32 kHz media timescale: media_time 101 ticks is 50.5
-		// samples.
-		cfg := WriterConfig{SampleRate: 16000, Channels: 1, ASC: ascMono16k, EncoderDelay: 101}
-		data := writeTimed(t, cfg, []uint32{2048, 2048, 2048, 2048})
-		setMediaTimescale(t, data, 32000)
-		r := mustReader(t, data)
-		if got := r.Info().EncoderDelay; got != 50 {
-			t.Errorf("EncoderDelay = %d, want 50", got)
-		}
-		if s, skip, err := r.SeekTime(0); err != nil || s != 0 || skip != 50 {
-			t.Errorf("SeekTime(0) = (%d, %d, %v), want (0, 50, nil)", s, skip, err)
-		}
-	})
-	t.Run("opus pre-skip not rescaled", func(t *testing.T) {
+	// 16 kHz samples at a 32 kHz media timescale: media_time 101 ticks is 50.5
+	// samples, and the 8192 ticks of media are 4096.
+	aac := WriterConfig{SampleRate: 16000, Channels: 1, ASC: ascMono16k, EncoderDelay: 101}
+	for layout, data := range bothLayouts(t, aac, []uint32{2048, 2048, 2048, 2048}) {
+		t.Run("edit list rescaled/"+layout, func(t *testing.T) {
+			setMediaTimescale(t, data, 32000)
+			r := mustReader(t, data)
+			if info := r.Info(); info.EncoderDelay != 50 || info.PresentedSamples != 4046 {
+				t.Errorf("EncoderDelay, PresentedSamples = %d, %d, want 50, 4046", info.EncoderDelay, info.PresentedSamples)
+			}
+			if s, skip, err := r.SeekTime(0); err != nil || s != 0 || skip != 50 {
+				t.Errorf("SeekTime(0) = (%d, %d, %v), want (0, 50, nil)", s, skip, err)
+			}
+		})
+	}
+	// 2880 media ticks without an edit list. The pre-skip is reported as written
+	// and the window starts at the first tick at or after it: 156 of 24000 (exact),
+	// 574 of 88200 (573.3 rounded up, so SeekTime(0) is sample 312, not 311).
+	for _, tc := range []struct {
+		timescale uint32
+		dur       time.Duration
+		presented int64
+	}{
+		{24000, 113500 * time.Microsecond, 5448},
+		{88200, 26145124, 1255},
+	} {
 		cfg := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312, EncoderDelay: NoEdit}
-		data := writeTimed(t, cfg, []uint32{960, 960, 960})
-		setMediaTimescale(t, data, 24000)
-		if got := mustReader(t, data).Info().EncoderDelay; got != 312 {
-			t.Errorf("EncoderDelay = %d, want 312", got)
+		for layout, data := range bothLayouts(t, cfg, []uint32{960, 960, 960}) {
+			t.Run(fmt.Sprintf("opus pre-skip at timescale %d/%s", tc.timescale, layout), func(t *testing.T) {
+				setMediaTimescale(t, data, tc.timescale)
+				r := mustReader(t, data)
+				info := r.Info()
+				if info.EncoderDelay != 312 || info.Duration != tc.dur || info.PresentedSamples != tc.presented {
+					t.Errorf("EncoderDelay, Duration, PresentedSamples = %d, %v, %d, want 312, %v, %d",
+						info.EncoderDelay, info.Duration, info.PresentedSamples, tc.dur, tc.presented)
+				}
+				if s, skip, err := r.SeekTime(0); err != nil || s != 0 || skip != 312 {
+					t.Errorf("SeekTime(0) = (%d, %d, %v), want (0, 312, nil)", s, skip, err)
+				}
+			})
+		}
+	}
+}
+
+// TestPresentedSamples pins how the presented window converts to a sample count:
+// both edges round down, like EncoderDelay and SeekTime's skip, and the count
+// never runs past the samples the media declares.
+func TestPresentedSamples(t *testing.T) {
+	opus := func(ts uint32, preSkip uint16, edits ...box.ElstEntry) *track {
+		return &track{codec: fourccOpus, opusPreSkip: preSkip, mdhdTS: ts, edits: edits}
+	}
+	for _, tc := range []struct {
+		name       string
+		tr         *track
+		rate       int
+		ticks      uint32 // media ticks
+		delay      int64
+		wantSample int64
+	}{
+		// 16 kHz samples at 32 kHz ticks: [50.5, 101) holds samples 50 to 100 and
+		// [50, 100.5) samples 50 to 99.
+		{"start inside a sample", &track{mdhdTS: 32000, edits: []box.ElstEntry{edit(101, 101)}}, 16000, 4096, 50, 51},
+		{"end inside a sample", &track{mdhdTS: 32000, edits: []box.ElstEntry{edit(101, 100)}}, 16000, 4096, 50, 50},
+		{"overlapping edits", opus(48000, 312, edit(120, 0), edit(120, 0)), 48000, 120, 0, 120},
+		// 312 samples are 6.5 ticks of 1 ms, past the 5 ticks of media.
+		{"coarse pre-skip past the media", opus(1000, 312), 48000, 5, 312, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rd := Reader{info: Info{SampleRate: tc.rate}}
+			rd.setPresentation(tc.tr, tc.tr.mdhdTS, []box.SttsRun{{Count: 1, Delta: tc.ticks}}, false)
+			if got := rd.Info(); got.EncoderDelay != tc.delay || got.PresentedSamples != tc.wantSample {
+				t.Errorf("EncoderDelay, PresentedSamples = %d, %d, want %d, %d", got.EncoderDelay, got.PresentedSamples, tc.delay, tc.wantSample)
+			}
+		})
+	}
+	t.Run("saturates", func(t *testing.T) {
+		rd := Reader{info: Info{SampleRate: 48000}}
+		huge := []box.SttsRun{{Count: math.MaxUint32, Delta: math.MaxUint32}}
+		rd.setPresentation(&track{mdhdTS: 1, edits: []box.ElstEntry{edit(0, 1)}}, 1, huge, true)
+		if got := rd.Info(); got.EncoderDelay != 48000 || got.PresentedSamples != math.MaxInt64-48000 {
+			t.Errorf("EncoderDelay, PresentedSamples = %d, %d, want 48000, MaxInt64-48000", got.EncoderDelay, got.PresentedSamples)
+		}
+		// A start whose sample count does not fit int64 saturates instead of wrapping.
+		rd = Reader{info: Info{SampleRate: 48000}}
+		rd.setPresentation(&track{mdhdTS: 1, edits: []box.ElstEntry{edit(0, 1<<62)}}, 1, huge, true)
+		if got := rd.Info(); got.EncoderDelay != math.MaxInt64 || got.PresentedSamples != 0 {
+			t.Errorf("EncoderDelay, PresentedSamples = %d, %d, want MaxInt64, 0", got.EncoderDelay, got.PresentedSamples)
 		}
 	})
+}
+
+// TestNoMediaTimescale pins that a file whose mdhd timescale is 0, or that has no
+// mdhd, still opens and yields its access units, with every value that needs a
+// timescale reading 0.
+func TestNoMediaTimescale(t *testing.T) {
+	aac := WriterConfig{SampleRate: 16000, Channels: 1, ASC: ascMono16k}
+	opus := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312, EncoderDelay: NoEdit}
+	zero := func(t *testing.T, data []byte) []byte {
+		t.Helper()
+		setMediaTimescale(t, data, 0)
+		return data
+	}
+	missing := func(t *testing.T, data []byte) []byte {
+		t.Helper()
+		return patch(t, data, "mdhd", "free")
+	}
+	for _, tc := range []struct {
+		name  string
+		cfg   WriterConfig
+		strip func(*testing.T, []byte) []byte
+		delay int64
+	}{
+		{"edit list, timescale 0", aac, zero, 0},
+		{"edit list, no mdhd", aac, missing, 0},
+		{"opus pre-skip, timescale 0", opus, zero, 312},
+	} {
+		for layout, data := range bothLayouts(t, tc.cfg, []uint32{1024, 1024, 1024}) {
+			t.Run(tc.name+"/"+layout, func(t *testing.T) {
+				r := mustReader(t, tc.strip(t, data))
+				if info := r.Info(); info.EncoderDelay != tc.delay || info.Duration != 0 || info.PresentedSamples != 0 {
+					t.Errorf("EncoderDelay, Duration, PresentedSamples = %d, %v, %d, want %d, 0, 0",
+						info.EncoderDelay, info.Duration, info.PresentedSamples, tc.delay)
+				}
+				if _, _, err := r.SeekTime(0); !errors.Is(err, ErrUnsupported) {
+					t.Errorf("SeekTime(0) err = %v, want ErrUnsupported", err)
+				}
+				if got := len(drainFrames(t, r)); got != 3 {
+					t.Errorf("read %d access units, want 3", got)
+				}
+			})
+		}
+	}
 }
 
 func TestOpusWithoutEditListExcludesPreSkip(t *testing.T) {
@@ -388,12 +513,12 @@ func TestPresentationWindowAgreesAcrossLayouts(t *testing.T) {
 					continue
 				}
 				ri, gi := ref.Info(), r.Info()
-				if gi.EncoderDelay != ri.EncoderDelay || gi.Duration != ri.Duration || gi.StartOffset != ri.StartOffset {
-					t.Errorf("%s n=%d: %s has (delay %d, dur %v, off %v), %s has (delay %d, dur %v, off %v)",
-						g.name, n, l.name, gi.EncoderDelay, gi.Duration, gi.StartOffset,
-						refName, ri.EncoderDelay, ri.Duration, ri.StartOffset)
+				if gi.EncoderDelay != ri.EncoderDelay || gi.Duration != ri.Duration || gi.PresentedSamples != ri.PresentedSamples || gi.StartOffset != ri.StartOffset {
+					t.Errorf("%s n=%d: %s has (delay %d, presented %d, dur %v, off %v), %s has (delay %d, presented %d, dur %v, off %v)",
+						g.name, n, l.name, gi.EncoderDelay, gi.PresentedSamples, gi.Duration, gi.StartOffset,
+						refName, ri.EncoderDelay, ri.PresentedSamples, ri.Duration, ri.StartOffset)
 				}
-				end := uint64(ri.EncoderDelay) + uint64(ri.Duration)*uint64(g.rate)/uint64(time.Second)
+				end := uint64(ri.EncoderDelay + ri.PresentedSamples)
 				for tick := uint64(0); tick < end+3; tick++ {
 					d := tickToDuration(tick, g.rate)
 					var want, got seekResult
@@ -426,7 +551,7 @@ func TestResolvePresentationSaturates(t *testing.T) {
 	tr := &track{mdhdTS: 1, edits: []box.ElstEntry{
 		edit(math.MaxUint64, -1), edit(math.MaxUint64, -1), edit(0, 1), edit(0, 1),
 	}}
-	w := resolvePresentation(tr, 1, huge, true)
+	w := resolvePresentation(tr, 1, huge, 48000, true)
 	if w.lead != math.MaxUint64 || w.presented != math.MaxUint64 || w.end != math.MaxUint64 {
 		t.Errorf("lead, presented, end = %d, %d, %d, want all MaxUint64", w.lead, w.presented, w.end)
 	}
@@ -439,7 +564,7 @@ func TestResolvePresentationSaturates(t *testing.T) {
 // with no timing at all has a media end of 0, so an edit's media_time clamps to 0.
 func TestResolvePresentationClampsToMediaEnd(t *testing.T) {
 	tr := &track{edits: []box.ElstEntry{edit(100, 1024)}}
-	if w := resolvePresentation(tr, 1000, nil, false); w.start != 0 {
+	if w := resolvePresentation(tr, 1000, nil, 48000, false); w.start != 0 {
 		t.Errorf("start = %d, want 0", w.start)
 	}
 	// The bound is the summed sample durations, else the mdhd duration.
@@ -458,13 +583,13 @@ func TestResolvePresentationClampsToMediaEnd(t *testing.T) {
 	}
 	for _, b := range bound {
 		bt := &track{mdhdTS: 1000, mdhdDur: b.mdhd, edits: []box.ElstEntry{edit(100, b.media)}}
-		if w := resolvePresentation(bt, 1000, b.runs, false); w.start != b.want {
+		if w := resolvePresentation(bt, 1000, b.runs, 48000, false); w.start != b.want {
 			t.Errorf("%s: start = %d, want %d", b.name, w.start, b.want)
 		}
 	}
 	// The edit's own start is clamped; the Opus fallback start is not.
 	opus := &track{codec: fourccOpus, opusPreSkip: 312, mdhdTS: 48000, mdhdDur: 100}
-	if w := resolvePresentation(opus, 1000, nil, false); w.start != 312 {
+	if w := resolvePresentation(opus, 1000, nil, 48000, false); w.start != 312 {
 		t.Errorf("fallback start = %d, want 312", w.start)
 	}
 }

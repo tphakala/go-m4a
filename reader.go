@@ -52,27 +52,38 @@ type Info struct {
 
 	// EncoderDelay is the number of leading decoded samples per channel, at
 	// SampleRate, to skip: the media_time of the first non-empty edit in the edit
-	// list, else the Opus dOps PreSkip, else 0. An edit-list value is clamped to
-	// the media length and, when the media timescale differs from SampleRate,
-	// rescaled and rounded down (the same rounding as SeekTime's skip). The media
-	// length is what the file declares, so the value is still untrusted input for
-	// arithmetic. An edit-list value reads 0 when the sample durations sum to zero
-	// and the mdhd duration is zero, since the file then declares no media length;
-	// the Opus pre-skip is unaffected. Leading empty edits (media_time -1) do not
-	// zero it; they are StartOffset.
+	// list, else the Opus dOps PreSkip, else 0. An edit-list value is clamped to the
+	// media length and, when the media timescale differs from SampleRate, rescaled and
+	// rounded down (the same rounding as SeekTime's skip). The media length is what
+	// the file declares, so the value is still untrusted input for arithmetic. An
+	// edit-list value reads 0 when the file declares no media length (the sample
+	// durations sum to zero and the mdhd duration is zero) or no media timescale (an
+	// mdhd timescale of 0, or no mdhd); the Opus pre-skip fallback is reported as
+	// written in every case. Leading empty edits (media_time -1) do not zero it; they
+	// are StartOffset.
 	EncoderDelay int64
 
+	// PresentedSamples is the number of decoded samples per channel, at SampleRate,
+	// to keep after skipping EncoderDelay: the presented audio, without the trailing
+	// padding when the edit list excludes it. It is 0 when the window is empty or
+	// the file declares no media timescale or no media length. When the media
+	// timescale differs from SampleRate, both edges round down to a sample, so the
+	// count can differ slightly from Duration at SampleRate and SeekTime can land on
+	// the sample after the last one kept. The decoder may return fewer samples than
+	// the file declares, so bound both fields by its output. For an edit list that
+	// SeekTime does not support, it is the sum of the edits taken from the start of
+	// the first one and cut at the media end, and skip-and-keep does not reproduce
+	// the presentation.
+	PresentedSamples int64
+
 	// Duration is the presented media length from the edit list window, excluding
-	// any leading empty edit. Without an edit list it is the media length less
-	// EncoderDelay (so an Opus pre-skip is excluded), and a fragmented stream's
-	// open-ended edit runs to the end of its fragments. Skipping EncoderDelay and
-	// keeping Duration's worth of samples yields the presented audio, and
-	// SeekTime accepts the times in [0, Duration), except that a time within half
-	// a media tick of Duration rounds to the end and is refused. When SeekTime
-	// reports ErrUnsupported for the edit list itself (several non-empty edits, a
-	// trailing empty edit, a non-unit media rate, no non-empty edit, a media_time
-	// below -1), Duration is the sum of the presented edits and that skip-and-keep
-	// recipe does not reproduce the presentation.
+	// any leading empty edit, rounded down to the nanosecond; use PresentedSamples
+	// to trim decoded audio. Without an edit list it is the media length less the
+	// Opus pre-skip (rounded up to a media tick), and a fragmented stream's
+	// open-ended edit runs to the end of its fragments. SeekTime accepts the times
+	// in [0, Duration), except that a time within half a media tick of Duration
+	// rounds to the end and is refused. For an edit list that SeekTime does not
+	// support (its documentation lists them) it is the sum of the presented edits.
 	Duration time.Duration
 
 	// StartOffset is the presentation time of the first presented sample: the

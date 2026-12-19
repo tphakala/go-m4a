@@ -164,10 +164,10 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 // 16-bit PCM at 48 kHz, returning the PCM together with the container Info. The
 // returned PCM includes the leading pre-skip priming and the trailing final-frame
 // padding: for sample-accurate output, skip Info.EncoderDelay leading samples per
-// channel, then keep Info.Duration-worth of samples (Duration times 48000 per
-// channel) and discard the rest. The recipe does not hold for a file whose edit
-// list m4a.Reader.SeekTime rejects with m4a.ErrUnsupported (several non-empty
-// edits, for one): Duration is then the summed presented edits, see m4a.Info.
+// channel, then keep Info.PresentedSamples per channel and discard the rest. The
+// recipe does not hold for a file whose edit list m4a.Reader.SeekTime rejects with
+// m4a.ErrUnsupported (several non-empty edits, for one), or one that declares no
+// media timescale or length, see m4a.Info.
 //
 // The decode is bounded at m4a.DefaultMaxDecodedBytes: a stream that decodes to
 // more stops with an error wrapping m4a.ErrDecodeLimit instead of growing the
@@ -242,7 +242,7 @@ func DecodeInterleavedLimit(r io.ReadSeeker, maxBytes int) ([]byte, m4a.Info, er
 // nothing, so it decodes a stream of any length in memory proportional to a single
 // packet, which is what makes it the shape to reach for with input the caller did
 // not produce. The PCM carries the same priming and padding DecodeInterleaved
-// returns, so the same Info.EncoderDelay and Info.Duration trimming described
+// returns, so the same Info.EncoderDelay and Info.PresentedSamples trimming described
 // there applies.
 //
 // The slice handed to fn aliases a buffer reused across packets and is valid only

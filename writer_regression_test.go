@@ -148,15 +148,13 @@ func TestWriterCloseSeekRetry(t *testing.T) {
 	}
 }
 
-// TestWriterEditListClamp covers the delay-larger-than-media clamp: with a single
-// frame (1024 media samples) and an EncoderDelay of 5000, the post-priming length
-// is negative and must clamp to a zero segment_duration rather than wrap the
-// unsigned elst field. The reparsed Duration is a sane zero and EncoderDelay is
-// the media_time clamped to the media (one 1024-sample unit).
+// TestWriterEditListClamp covers the default priming on a clip shorter than it:
+// with one 512-sample unit the post-priming length is negative and must clamp to a
+// zero segment_duration rather than wrap the unsigned elst field. The reparsed
+// Duration is a sane zero and EncoderDelay is the media_time clamped to the media.
 func TestWriterEditListClamp(t *testing.T) {
-	const delay = 5000
-	cfg := WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k, EncoderDelay: delay}
-	data := writeM4A(t, cfg, synthFrames(1))
+	const delay = DefaultEncoderDelay
+	data := writeTimed(t, WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k}, []uint32{512})
 
 	seg, mt, _ := readElst(t, data)
 	if seg != 0 {
@@ -174,12 +172,49 @@ func TestWriterEditListClamp(t *testing.T) {
 	if info.Duration != 0 {
 		t.Errorf("Duration = %v, want 0", info.Duration)
 	}
-	if info.EncoderDelay != 1024 {
-		t.Errorf("EncoderDelay = %d, want 1024 (clamped to the media)", info.EncoderDelay)
+	if info.EncoderDelay != 512 {
+		t.Errorf("EncoderDelay = %d, want 512 (clamped to the media)", info.EncoderDelay)
 	}
 	// The presented window is empty, so there is nothing to seek to.
 	if _, _, err := r.SeekTime(0); !errors.Is(err, ErrOutOfRange) {
 		t.Errorf("SeekTime(0) err = %v, want ErrOutOfRange", err)
+	}
+}
+
+// TestCloseRejectsDelayPastMedia pins that Close refuses a configured EncoderDelay
+// longer than the media, and only that: a delay equal to the media is written, and
+// so is the codec's default on a shorter clip, left at zero or spelled out.
+func TestCloseRejectsDelayPastMedia(t *testing.T) {
+	aac := WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k}
+	opus := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312}
+	longPreSkip := opus
+	longPreSkip.OpusPreSkip = 3840
+	for _, tc := range []struct {
+		name  string
+		cfg   WriterConfig
+		delay int
+		media uint32
+		ok    bool
+	}{
+		{"one past the media", aac, 2049, 2048, false},
+		{"equal to the media", aac, 2048, 2048, true},
+		{"default at zero", opus, 0, 120, true},
+		{"default spelled out", opus, 312, 120, true},
+		{"default is the configured pre-skip", longPreSkip, 0, 960, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cfg.EncoderDelay = tc.delay
+			w, err := NewWriter(&testutil.WriteSeeker{}, tc.cfg)
+			if err != nil {
+				t.Fatalf("NewWriter: %v", err)
+			}
+			if err := w.WriteFrameDuration([]byte{1, 2, 3}, tc.media); err != nil {
+				t.Fatalf("WriteFrameDuration: %v", err)
+			}
+			if err := w.Close(); (err == nil) != tc.ok {
+				t.Errorf("Close = %v, want success %t", err, tc.ok)
+			}
+		})
 	}
 }
 

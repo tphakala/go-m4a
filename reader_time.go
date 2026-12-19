@@ -23,25 +23,28 @@ import (
 // edits (whose length is Info().StartOffset and is not part of the time axis). A
 // seek to 0 selects the first sample a gapless player presents and SeekTime(d)
 // selects the same sample as decoding from the start and dropping EncoderDelay
-// plus d's worth of samples (exactly so when the media timescale equals the
-// sample rate; otherwise tick-to-sample rounding can make the two differ). d is rounded to the nearest media tick (halves up),
-// so a time derived from a tick through a float or a truncated nanosecond count
-// still lands on that tick's unit.
+// plus d's worth of samples (exactly so when the media timescale equals the sample
+// rate; otherwise tick-to-sample rounding can make the two differ, and an Opus
+// pre-skip is rounded up to a whole media tick). A seek to 0 can still land inside
+// the pre-skip when the file rounded the durations of the units before it to whole
+// ticks; EncoderDelay is the exact count. d is rounded to the nearest media tick
+// (halves up), so a time derived from a tick through a float or a truncated
+// nanosecond count still lands on that tick's unit.
 //
 // skip counts samples at Info().SampleRate. It equals the offset in media ticks
 // whenever the media timescale equals the sample rate, which holds for every file
 // this package writes; otherwise it is rescaled and rounded down. A unit with a
 // zero duration is never returned.
 //
-// The valid range is [0, Info().Duration): the window the edit list presents,
-// the same one Info().Duration reports, so trailing padding is excluded. A d
-// outside it, including the last half tick before the end, returns an error
-// wrapping ErrOutOfRange with the cursor unchanged. A track with no sample
-// timing, or whose edit list does not reduce to one presented window (more than
-// one non-empty edit, a trailing empty edit, a non-unit media rate, no non-empty
-// edit, a media_time below -1), returns an error wrapping ErrUnsupported for any
-// d >= 0, also with the cursor unchanged; a negative d is always ErrOutOfRange. On any error the
-// results are 0, 0.
+// The valid range is [0, Info().Duration): the window the edit list presents, the
+// same one Info().Duration reports, so trailing padding is excluded when the edit
+// list excludes it. A d outside it, including the last half tick before the end,
+// returns an error wrapping ErrOutOfRange with the cursor unchanged. A track with
+// no sample timing, or whose edit list does not reduce to one presented window
+// (more than one non-empty edit, a trailing empty edit, a non-unit media rate, no
+// non-empty edit, a media_time below -1), returns an error wrapping ErrUnsupported
+// for any d >= 0, also with the cursor unchanged; a negative d is always
+// ErrOutOfRange. On any error the results are 0, 0.
 //
 // The result depends only on d and the file, never on the cursor, so SeekTime may
 // be repeated and may be called after the end of the stream. As for SeekSample,
@@ -79,11 +82,15 @@ func (rd *Reader) SeekTime(d time.Duration) (sample int, skip int64, err error) 
 }
 
 // ticksToSamples converts ticks at a media timescale to decoded samples at rate,
-// rounding down in integer arithmetic, and saturates at MaxUint64. It returns
-// ticks unchanged when the timescale or rate is unusable (zero or negative) or the
-// two are equal, which holds for every file this package writes.
+// rounding down in integer arithmetic, and saturates at MaxUint64. Like
+// ticksToDuration it returns 0 for a zero timescale. It returns ticks unchanged
+// when the rate is unusable (zero or negative) or the two are equal, which holds
+// for every file this package writes.
 func ticksToSamples(ticks uint64, timescale uint32, rate int) uint64 {
-	if timescale == 0 || rate <= 0 || uint64(rate) == uint64(timescale) {
+	if timescale == 0 {
+		return 0
+	}
+	if rate <= 0 || uint64(rate) == uint64(timescale) {
 		return ticks
 	}
 	hi, lo := bits.Mul64(ticks, uint64(rate))
