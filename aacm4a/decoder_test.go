@@ -6,11 +6,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
-	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,46 +25,6 @@ import (
 
 // frameBytes is the size of one decoded access unit in bytes.
 func frameBytes(f *fixture) int { return aac.FrameSize * f.stride() }
-
-// requireClose checks that got and want are the same length and that every
-// access unit's energy is within maxDB of the reference and every channel
-// correlates at least minCorr over the whole compared span.
-func requireClose(t *testing.T, what string, got, want []byte, channels int, maxDB, minCorr float64) {
-	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("%s: length %d, want %d", what, len(got), len(want))
-	}
-	au := aac.FrameSize * channels * 2
-	worst := 0.0
-	for off := 0; off+au <= len(want); off += au {
-		var eg, ew float64
-		for c := range channels {
-			for _, v := range testutil.ChannelS16(got[off:off+au], channels, c) {
-				eg += v * v
-			}
-			for _, v := range testutil.ChannelS16(want[off:off+au], channels, c) {
-				ew += v * v
-			}
-		}
-		if ew < 1 && eg < 1 {
-			continue
-		}
-		db := math.Abs(10 * math.Log10((eg+1)/(ew+1)))
-		worst = max(worst, db)
-		if db > maxDB {
-			t.Fatalf("%s: access unit at byte %d differs by %.3f dB, limit %.3f", what, off, db, maxDB)
-		}
-	}
-	minSeen := 1.0
-	for c := range channels {
-		corr := testutil.NormXCorr(testutil.ChannelS16(want, channels, c), testutil.ChannelS16(got, channels, c), 0)
-		minSeen = min(minSeen, corr)
-		if corr < minCorr {
-			t.Fatalf("%s: channel %d correlation %.4f, limit %.4f", what, c, corr, minCorr)
-		}
-	}
-	t.Logf("%s: worst energy difference %.4f dB, min correlation %.4f", what, worst, minSeen)
-}
 
 func TestSeekableDecoderMatchesNewDecoder(t *testing.T) {
 	fixtures := make(map[string]fixture)
@@ -132,46 +93,27 @@ func TestSeekTimeBitExact(t *testing.T) {
 	}
 }
 
-// TestSeekWithoutPreRollDiverges proves the exactness tests can fail: with no
-// pre-roll the output differs from the linear decode, with the pre-roll it does
-// not.
-func TestSeekWithoutPreRollDiverges(t *testing.T) {
-	f := exactFixture(t, 44100, 2)
-	want := linear(t, f.data)
-	d, info := newSeekable(t, f.data)
-	target := info.FrameCount / 2
-	for _, preRoll := range []int{0, seekPreRoll} {
-		if err := d.restart(target, 0, preRoll); err != nil {
-			t.Fatalf("restart: %v", err)
-		}
-		got, err := io.ReadAll(d)
-		if err != nil {
-			t.Fatalf("ReadAll: %v", err)
-		}
-		same := bytes.Equal(got, want[target*frameBytes(&f):])
-		if preRoll == 0 && same {
-			t.Errorf("pre-roll 0 matched the linear decode, so the exactness tests cannot fail")
-		}
-		if preRoll == seekPreRoll && !same {
-			t.Errorf("pre-roll %d did not match the linear decode", preRoll)
-		}
-	}
-}
-
 // TestSeekableDecoderSeekSequence replays random operations against a model that
-// is just a byte position in the linear decode.
+// is just a byte position in the Decoder's own linear read.
 func TestSeekableDecoderSeekSequence(t *testing.T) {
+	mono, stereo := exactFixture(t, 44100, 1), exactFixture(t, 48000, 2)
+	pns := pnsFixture(t, 48000, 2, 64000)
 	for _, tc := range []struct {
-		name     string
-		rate, ch int
-	}{{"mono44k", 44100, 1}, {"stereo48k", 48000, 2}} {
+		name string
+		f    fixture
+		data []byte
+	}{
+		{"mono44k", mono, mono.data},
+		{"stereo48k", stereo, stereo.data},
+		{"pnsEmptyUnits", pns, pns.remux(t, pns.withEmptyUnits(pns.emptyRuns()...))},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := exactFixture(t, tc.rate, tc.ch)
-			want := linear(t, f.data)
+			f := tc.f
+			want := linearSeekable(t, tc.data)
 			stride := int64(f.stride())
 			for seed := uint64(1); seed <= 8; seed++ {
 				rng := rand.New(rand.NewPCG(seed, seed*977)) //nolint:gosec // G404: a fixed-seed operation script, not a security boundary.
-				d, info := newSeekable(t, f.data)
+				d, info := newSeekable(t, tc.data)
 				presented := info.PresentedSamples
 				fc := int64(info.FrameCount)
 				pos := int64(0)
@@ -190,7 +132,7 @@ func TestSeekableDecoderSeekSequence(t *testing.T) {
 						}
 					case 1:
 						n := rng.Int64N(presented+5) - 2
-						err := d.SeekTime(sampleTime(n, tc.rate))
+						err := d.SeekTime(sampleTime(n, f.rate))
 						if n >= 0 && n < presented {
 							if err != nil {
 								t.Fatalf("seed %d op %d: SeekTime(%d samples): %v", seed, op, n, err)
@@ -333,15 +275,20 @@ func auRanges(t *testing.T, data []byte) [][2]int {
 	}
 }
 
+// corruptUnit returns a copy of the mono file data whose access unit k fails to
+// decode: it opens with a channel pair element, which a mono stream cannot hold.
+func corruptUnit(t *testing.T, data []byte, k int) []byte {
+	t.Helper()
+	bad := bytes.Clone(data)
+	bad[auRanges(t, data)[k][0]] = 0x20
+	return bad
+}
+
 func TestSeekableDecoderErrorLatchAndRecovery(t *testing.T) {
 	f := exactFixture(t, 44100, 1)
 	clean := linear(t, f.data)
-	ranges := auRanges(t, f.data)
-	k := len(ranges) / 2
-	bad := bytes.Clone(f.data)
-	for i := ranges[k][0]; i < ranges[k][1]; i++ {
-		bad[i] = 0xFF // first element id is ID_END: an access unit with no audio
-	}
+	k := len(f.aus) / 2
+	bad := corruptUnit(t, f.data, k)
 
 	d, _ := newSeekable(t, bad)
 	got, err := io.ReadAll(d)
@@ -372,15 +319,6 @@ func TestSeekableDecoderErrorLatchAndRecovery(t *testing.T) {
 	}
 	if n, err := d.Read(make([]byte, 64)); n != 0 || !errors.Is(err, m4a.ErrCorrupt) {
 		t.Fatalf("Read through a bad pre-roll unit = %d, %v, want 0 and ErrCorrupt", n, err)
-	}
-
-	// The documented divergence from NewDecoder: its decoder drops the unit.
-	nd, _, err := NewDecoder(bytes.NewReader(bad))
-	if err != nil {
-		t.Fatalf("NewDecoder: %v", err)
-	}
-	if _, err := io.ReadAll(nd); err != nil {
-		t.Fatalf("NewDecoder on a unit with no audio element now errors (%v); update the Decoder docs", err)
 	}
 }
 
@@ -525,41 +463,261 @@ func TestSeekTimeIntoOverlongUnit(t *testing.T) {
 	requireSame(t, "remainder after recovery", got, want[20*frameBytes(&f):])
 }
 
+// TestSeekableDecoderPNS checks every target on streams with noise substitution,
+// as encoded and with access units that hold no audio element. The expected
+// output comes from NewDecoder alone: each run of units between the empty ones
+// decoded as a stream of its own, with silence for the empty ones.
 func TestSeekableDecoderPNS(t *testing.T) {
+	for _, ch := range []int{1, 2} {
+		f := pnsFixture(t, 48000, ch, 32000*ch)
+		for _, tc := range []struct {
+			name  string
+			empty []int
+		}{{"as encoded", nil}, {"empty units", f.emptyRuns()}} {
+			t.Run(fmt.Sprintf("%dch/%s", ch, tc.name), func(t *testing.T) {
+				fb := frameBytes(&f)
+				var want []byte
+				from := 0
+				for _, i := range append(slices.Clone(tc.empty), len(f.aus)) {
+					if from < i {
+						want = append(want, linear(t, f.remux(t, f.aus[from:i]))...)
+					}
+					if i < len(f.aus) {
+						want = append(want, make([]byte, fb)...)
+					}
+					from = i + 1
+				}
+
+				data := f.remux(t, f.withEmptyUnits(tc.empty...))
+				requireSame(t, "linear read", linearSeekable(t, data), want)
+				if got := len(want) - len(linear(t, data)); got != len(tc.empty)*fb {
+					t.Errorf("NewDecoder's output is %d bytes shorter, want %d; update the Decoder docs", got, len(tc.empty)*fb)
+				}
+
+				d, info := newSeekable(t, data)
+				for target := info.FrameCount - 1; target >= 0; target-- {
+					if err := d.SeekSample(target); err != nil {
+						t.Fatalf("SeekSample(%d): %v", target, err)
+					}
+					got, err := io.ReadAll(io.LimitReader(d, int64(8*fb)))
+					if err != nil {
+						t.Fatalf("read after SeekSample(%d): %v", target, err)
+					}
+					ref := want[target*fb:]
+					requireSame(t, fmt.Sprintf("after SeekSample(%d)", target), got, ref[:min(len(ref), 8*fb)])
+				}
+			})
+		}
+	}
+}
+
+// TestSeekableDecoderSeekPastBadUnit seeks around one unit the decoder cannot
+// decode, or the container refuses to hand out. The codec never sees such a unit,
+// so the expected output is NewDecoder's on the same stream without it.
+func TestSeekableDecoderSeekPastBadUnit(t *testing.T) {
+	const k = 60
+	f := pnsFixture(t, 44100, 1, 32000)
+	fb := frameBytes(&f)
+	want := linear(t, f.remux(t, slices.Delete(slices.Clone(f.aus), k, k+1)))
+
+	oversized := slices.Clone(f.aus)
+	oversized[k] = make([]byte, 70000)
+
+	// Give unit k size 0 and its bytes to the unit before, which keeps every
+	// offset valid. stsz holds, past the fourcc, version and flags, the constant
+	// size and the count, then one size per unit.
+	zeroSize := bytes.Clone(f.data)
+	entry := zeroSize[bytes.Index(zeroSize, []byte("stsz"))+16+4*(k-1):]
+	be := binary.BigEndian
+	be.PutUint32(entry, be.Uint32(entry)+be.Uint32(entry[4:]))
+	be.PutUint32(entry[4:], 0)
+
 	for _, tc := range []struct {
-		name          string
-		rate, ch, bps int
-	}{{"stereo48k64k", 48000, 2, 64000}, {"mono44k32k", 44100, 1, 32000}} {
+		name string
+		data []byte
+		want error
+	}{
+		{"corrupt", corruptUnit(t, f.data, k), aacpcm.ErrCorruptStream},
+		{"oversized", f.remux(t, oversized), m4a.ErrUnsupported},
+		{"zero size", zeroSize, m4a.ErrCorrupt},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := pnsFixture(t, tc.rate, tc.ch, tc.bps)
-			want := linear(t, f.data)
-			d1, info := newSeekable(t, f.data)
-			d2, _ := newSeekable(t, f.data)
-			fc := info.FrameCount
-			for _, target := range []int{0, 1, seekPreRoll, fc / 3, fc / 2} {
-				if err := d1.SeekSample(target); err != nil {
-					t.Fatalf("SeekSample: %v", err)
+			d, _ := newSeekable(t, tc.data)
+			stopsAtK := func(what string, target int) {
+				t.Helper()
+				got, err := io.ReadAll(d)
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("%s: error = %v, want %v", what, err, tc.want)
 				}
-				if err := d2.SeekSample(target); err != nil {
-					t.Fatalf("SeekSample: %v", err)
+				requireSame(t, what, got, want[target*fb:k*fb])
+			}
+			seek := func(target int) {
+				t.Helper()
+				if err := d.SeekSample(target); err != nil {
+					t.Fatalf("SeekSample(%d): %v", target, err)
 				}
-				a, err := io.ReadAll(d1)
+			}
+
+			stopsAtK("linear read", 0)
+			seek(k - 1)
+			stopsAtK("back to the unit before, after a linear read", k-1)
+
+			for _, target := range []int{k + 2, k + 30, k + 2} {
+				seek(target)
+				got, err := io.ReadAll(d)
 				if err != nil {
-					t.Fatalf("ReadAll: %v", err)
+					t.Fatalf("ReadAll after SeekSample(%d): %v", target, err)
 				}
-				b, err := io.ReadAll(d2)
+				requireSame(t, fmt.Sprintf("after SeekSample(%d)", target), got, want[(target-1)*fb:])
+			}
+
+			// The bad unit is the target, then the pre-roll. The first time, the unit
+			// before it is decoded as pre-roll only, so its PCM is not exact and must
+			// not be served by the seek back to it.
+			seek(k)
+			stopsAtK("the bad unit as target", k)
+			seek(k - 1)
+			stopsAtK("back to the unit before, after a failed seek", k-1)
+			seek(k + 1)
+			stopsAtK("the bad unit as pre-roll", k)
+		})
+	}
+}
+
+// source is a file that can fail from a given offset on, and records the lowest
+// offset sought.
+type source struct {
+	*bytes.Reader
+
+	failAt int64
+	err    error // returned for reads at or past failAt; nil reads normally
+	lowest int64
+}
+
+func (s *source) Seek(offset int64, whence int) (int64, error) {
+	pos, err := s.Reader.Seek(offset, whence)
+	s.lowest = min(s.lowest, pos)
+	return pos, err
+}
+
+func (s *source) Read(p []byte) (int, error) {
+	if s.err != nil {
+		left := s.failAt - (s.Size() - int64(s.Len()))
+		if left <= 0 {
+			return 0, s.err
+		}
+		p = p[:min(int64(len(p)), left)]
+	}
+	return s.Reader.Read(p)
+}
+
+// TestSeekableDecoderSkipReadError fails the source while a seek skips ahead.
+// Unlike a damaged unit, that must end the read, and seeks must be exact again
+// once the source works.
+func TestSeekableDecoderSkipReadError(t *testing.T) {
+	const k, target = 100, 120
+	f := pnsFixture(t, 48000, 2, 64000)
+	want := linear(t, f.data)
+	failAt := int64(auRanges(t, f.data)[k][0])
+	boom := errors.New("read failed")
+	for _, tc := range []struct {
+		name      string
+		err, want error
+	}{
+		{"source error", boom, boom},
+		{"source cut short", io.EOF, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, next := range []int{k - 1, k, k + 1, target} {
+				src := &source{Reader: bytes.NewReader(f.data), failAt: failAt}
+				d, _, err := NewSeekableDecoder(src)
 				if err != nil {
-					t.Fatalf("ReadAll: %v", err)
+					t.Fatalf("NewSeekableDecoder: %v", err)
 				}
-				requireSame(t, "two decoders at the same target", a, b)
-				ref := want[target*frameBytes(&f):]
-				if target <= seekPreRoll {
-					requireSame(t, "seek near the start", a, ref)
-					continue
+				src.err = tc.err
+				if err := d.SeekSample(target); err != nil {
+					t.Fatalf("SeekSample(%d): %v", target, err)
 				}
-				requireClose(t, "remainder", a, ref, tc.ch, 0.5, 0.95)
+				for range 2 { // the second read gets the latched error
+					n, err := d.Read(make([]byte, 64))
+					if n != 0 || !errors.Is(err, tc.want) || errors.Is(err, m4a.ErrCorrupt) {
+						t.Fatalf("Read = %d, %v, want 0 and %v without ErrCorrupt", n, err, tc.want)
+					}
+				}
+
+				src.err = nil
+				if err := d.SeekSample(next); err != nil {
+					t.Fatalf("SeekSample(%d): %v", next, err)
+				}
+				got, err := io.ReadAll(d)
+				if err != nil {
+					t.Fatalf("ReadAll after SeekSample(%d): %v", next, err)
+				}
+				requireSame(t, fmt.Sprintf("after SeekSample(%d)", next), got, want[next*frameBytes(&f):])
 			}
 		})
+	}
+}
+
+// TestSeekableDecoderSeekGoesOn checks that only a seek back past the unit last
+// read starts over from the beginning of the stream. The others must go on from
+// where the decoder is, or each would cost a skip through the whole file.
+func TestSeekableDecoderSeekGoesOn(t *testing.T) {
+	f := pnsFixture(t, 48000, 2, 64000)
+	fb := frameBytes(&f)
+	data := f.remux(t, slices.Repeat(f.aus, 20))
+	want := linearSeekable(t, data)
+	src := &source{Reader: bytes.NewReader(data)}
+	d, info, err := NewSeekableDecoder(src)
+	if err != nil {
+		t.Fatalf("NewSeekableDecoder: %v", err)
+	}
+
+	seek := func(target int) {
+		t.Helper()
+		if err := d.SeekSample(target); err != nil {
+			t.Fatalf("SeekSample(%d): %v", target, err)
+		}
+	}
+	// check reads half a unit, which must be the output from sample on.
+	check := func(sample int) {
+		t.Helper()
+		got := make([]byte, fb/2)
+		if _, err := io.ReadFull(d, got); err != nil {
+			t.Fatalf("read at sample %d: %v", sample, err)
+		}
+		off := sample * f.stride()
+		requireSame(t, fmt.Sprintf("at sample %d", sample), got, want[off:off+len(got)])
+	}
+
+	at := info.FrameCount / 2
+	early := int64(len(data) / 3) // well past the start, well before unit at
+	seek(at)
+	check(at * aac.FrameSize)
+
+	src.lowest = int64(len(data))
+	seek(at) // the unit just read
+	check(at * aac.FrameSize)
+	inside := at*aac.FrameSize + 300 // the same unit, by time
+	if err := d.SeekTime(sampleTime(int64(inside)-info.EncoderDelay, f.rate)); err != nil {
+		t.Fatalf("SeekTime: %v", err)
+	}
+	check(inside)
+	seek(at + 1) // the next unit
+	check((at + 1) * aac.FrameSize)
+	seek(at + 500) // ahead
+	check((at + 500) * aac.FrameSize)
+	seek(3) // back, then ahead before any read
+	seek(at + 900)
+	check((at + 900) * aac.FrameSize)
+	if src.lowest < early {
+		t.Errorf("a seek that can go on read from offset %d of %d", src.lowest, len(data))
+	}
+
+	seek(3)
+	check(3 * aac.FrameSize)
+	if src.lowest >= early {
+		t.Errorf("a seek back read from offset %d at the lowest, so this test cannot see one starting over", src.lowest)
 	}
 }
 
@@ -672,7 +830,7 @@ func TestSeekableDecoderOversizedAccessUnit(t *testing.T) {
 
 func TestSeekableDecoderReadAllocs(t *testing.T) {
 	f := exactFixture(t, 48000, 2)
-	d, _ := newSeekable(t, f.data)
+	d, _ := newSeekable(t, f.remux(t, f.withEmptyUnits(10, 30)))
 	buf := make([]byte, frameBytes(&f))
 	if _, err := io.ReadFull(d, buf); err != nil {
 		t.Fatal(err)
@@ -684,22 +842,29 @@ func TestSeekableDecoderReadAllocs(t *testing.T) {
 	}); n != 0 {
 		t.Errorf("steady-state Read allocates %v times per access unit, want 0", n)
 	}
-	seekRead := testing.AllocsPerRun(20, func() {
-		if err := d.SeekSample(50); err != nil {
-			t.Fatal(err)
+	// The seek to 20 starts over, the one to 50 skips ahead, and each passes an
+	// empty unit.
+	if n := testing.AllocsPerRun(20, func() {
+		for _, target := range []int{50, 20} {
+			if err := d.SeekSample(target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(d, buf); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if _, err := io.ReadFull(d, buf); err != nil {
-			t.Fatal(err)
-		}
-	})
-	t.Logf("seek plus first read: %v allocations", seekRead)
-	if seekRead != 0 {
-		t.Errorf("seek plus first read allocates %v times, want 0", seekRead)
+	}); n != 0 {
+		t.Errorf("two seeks, each with a read, allocate %v times, want 0", n)
 	}
 }
 
-func TestSeekableDecoderInteropAfconvert(t *testing.T) {
-	for _, name := range []string{"afconvert_mono48k.m4a", "afconvert_stereo44k.m4a"} {
+// TestSeekableDecoderInterop seeks to every unit of files from other encoders.
+// The ffmpeg ones use noise substitution.
+func TestSeekableDecoderInterop(t *testing.T) {
+	for _, name := range []string{
+		"afconvert_mono48k.m4a", "afconvert_stereo44k.m4a",
+		"ffmpeg_mono48k.m4a", "ffmpeg_stereo44k.m4a", "ffmpeg_noedit_mono48k.m4a",
+	} {
 		t.Run(name, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("..", "testdata", "interop", name))
 			if err != nil {
@@ -707,53 +872,19 @@ func TestSeekableDecoderInteropAfconvert(t *testing.T) {
 			}
 			want := linear(t, data)
 			d, info := newSeekable(t, data)
-			stride := info.Channels * 2
-			for _, target := range []int{1, 2, info.FrameCount / 2, info.FrameCount - 1} {
+			for target := range info.FrameCount {
 				if err := d.SeekSample(target); err != nil {
 					t.Fatalf("SeekSample(%d): %v", target, err)
 				}
 				got, err := io.ReadAll(d)
 				if err != nil {
-					t.Fatalf("ReadAll: %v", err)
+					t.Fatalf("ReadAll after SeekSample(%d): %v", target, err)
 				}
-				requireSame(t, "remainder", got, want[target*aac.FrameSize*stride:])
+				requireSame(t, fmt.Sprintf("after SeekSample(%d)", target), got, want[target*aac.FrameSize*info.Channels*2:])
 			}
 		})
 	}
 }
-
-// TestSeekableDecoderInteropFFmpeg checks position and length on ffmpeg-encoded
-// files, which use PNS, so the samples are close rather than identical.
-func TestSeekableDecoderInteropFFmpeg(t *testing.T) {
-	for _, name := range []string{"ffmpeg_mono48k.m4a", "ffmpeg_stereo44k.m4a", "ffmpeg_noedit_mono48k.m4a"} {
-		t.Run(name, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join("..", "testdata", "interop", name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := linear(t, data)
-			d, info := newSeekable(t, data)
-			stride := info.Channels * 2
-			for _, target := range []int{1, 2, info.FrameCount / 2, info.FrameCount - 1} {
-				if err := d.SeekSample(target); err != nil {
-					t.Fatalf("SeekSample(%d): %v", target, err)
-				}
-				got, err := io.ReadAll(d)
-				if err != nil {
-					t.Fatalf("ReadAll: %v", err)
-				}
-				requireClose(t, "remainder", got, want[target*aac.FrameSize*stride:], info.Channels, ffmpegMaxDB, ffmpegMinCorr)
-			}
-		})
-	}
-}
-
-// Bounds for the ffmpeg fixtures. Measured: at most 0.0002 dB per access unit
-// and a correlation that rounds to 1.0000; these leave wide margin.
-const (
-	ffmpegMaxDB   = 0.1
-	ffmpegMinCorr = 0.99
-)
 
 // failingWriter accepts limit bytes, then fails (err set) or short-writes (err
 // nil, the writer reports fewer bytes than given without an error).
@@ -775,15 +906,10 @@ func (w *failingWriter) Write(p []byte) (int, error) {
 func TestSeekableDecoderWriteToFailures(t *testing.T) {
 	f := exactFixture(t, 44100, 1)
 	clean := linear(t, f.data)
-	ranges := auRanges(t, f.data)
-	k := len(ranges) / 2
+	k := len(f.aus) / 2
 
 	t.Run("decode error", func(t *testing.T) {
-		bad := bytes.Clone(f.data)
-		for i := ranges[k][0]; i < ranges[k][1]; i++ {
-			bad[i] = 0xFF
-		}
-		d, _ := newSeekable(t, bad)
+		d, _ := newSeekable(t, corruptUnit(t, f.data, k))
 		var buf bytes.Buffer
 		n, err := d.WriteTo(&buf)
 		if !errors.Is(err, aacpcm.ErrCorruptStream) || !errors.Is(err, m4a.ErrCorrupt) {

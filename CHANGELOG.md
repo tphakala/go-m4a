@@ -20,7 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Writer` writes no edit list for FLAC unless `EncoderDelay` or `MediaLength` trims something, as the fragmented writers already did. Before, it wrote one that presented the whole track unless the caller passed `NoEdit`. What `Reader` reports is unchanged.
 - `ErrOutOfRange` now also covers these `Writer.Close` refusals, and its message is now "go-m4a: out of range".
 - `aacm4a.EncodeInterleaved` and `flacm4a.EncodeInterleaved` return an error for empty PCM and write nothing. Before, `aacm4a` wrote a file of one priming frame that presents nothing, and `flacm4a` failed at `Close` after writing the file header.
-- The bridges now build against go-flac v1.5.0 and go-opus v1.5.0, and `github.com/tphakala/simd` moves to v1.19.0. Encoded output is unchanged.
+- Seeks in `aacm4a.Decoder` are byte-exact on streams that use perceptual noise substitution: the output after a seek equals a linear read from that position, unless an access unit before it is damaged. A seek now reads and parses every access unit between the current position and the target, where it used to jump there, and a seek back past the unit last read starts over from the beginning of the file. On an i7-1260P that takes 0.3 to 0.9 s per hour of 48 kHz audio, inside the next `Read`. A seek to two access units after a damaged one now succeeds.
+- `aacm4a.Decoder` decodes an access unit with no audio element as 1024 samples per channel of silence and resets the codec, where `Read` used to fail. `NewDecoder` still emits nothing for such a unit, so the two outputs differ after one.
+- The bridges now build against go-aac v0.8.0, go-flac v1.5.0 and go-opus v1.5.0, and `github.com/tphakala/simd` moves to v1.19.0. Encoded output is unchanged.
 - `opusm4a` returns `ErrUnsupported` for Opus mapping families 2, 3 and the reserved ones at 1 and 2 channels as well. They were decoded as plain mono or stereo, which was right only for a one-channel file holding a single mono stream.
 
 ### Fixed

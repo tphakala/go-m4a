@@ -246,7 +246,7 @@ media rate other than 1.0, no non-empty edit, a `media_time` below -1), wraps `m
 started cold at the returned unit has no overlap state from the unit before it,
 so its first output is degraded; for clean audio seek a few units earlier with
 `SeekSample` and discard that output as well as `skip` samples. For AAC-LC,
-`aacm4a.NewSeekableDecoder` does exactly that for you (see below).
+`aacm4a.NewSeekableDecoder` handles this for you (see below).
 
 ### aacm4a: the go-aac bridge
 
@@ -285,9 +285,9 @@ the end of the media, and skipping and keeping does not reproduce the splice. No
 does it apply to a file that declares no media timescale or no media length,
 where `PresentedSamples` is 0.
 
-To read a window from the middle of a long file without decoding what comes
+To read a window from the middle of a long file without a full decode of what comes
 before it, use `NewSeekableDecoder`. It returns an `*aacm4a.Decoder` that streams
-the same S16 PCM and adds `SeekSample` and `SeekTime`; it decodes and discards the
+S16 PCM and adds `SeekSample` and `SeekTime`; it decodes and discards the
 codec pre-roll itself and starts the output exactly at the requested sample:
 
 ```go
@@ -302,24 +302,27 @@ window := 3 * info.SampleRate * info.Channels * 2 // three seconds of bytes
 _, err = io.CopyN(pcmOut, dec, int64(window))
 ```
 
-After `SeekSample(i)` the next byte is byte `i*1024*channels*2` of what
-`NewDecoder` would produce. After `SeekTime(t)` it is the sample at presentation
+After `SeekSample(i)` the next byte is byte `i*1024*channels*2` of the decoder's own
+linear output. After `SeekTime(t)` it is the sample at presentation
 time `t`, that is sample `EncoderDelay + round(t * SampleRate)` of that output for
 every file this package writes. The output is still not edit-list aware at the
 tail: it runs to the end of the decoded track, trailing padding included, so keep
 `info.PresentedSamples - round(t * SampleRate)` samples per channel. Seeks are
-lazy: the pre-roll is decoded by the next `Read`, so a decode error in it appears
-there, and a successful seek clears a latched decode error.
+lazy: the next `Read` does the work and returns a failed read of the source, or an
+error in the target or the access unit before it. A successful seek clears a
+latched error.
 
-One caveat applies to streams that use perceptual noise substitution (PNS).
-go-aac's encoder emits PNS by default on noisy material, and ffmpeg's native
-encoder does too. PNS draws its noise from a generator that runs across the whole
-stream, and a seek cannot reconstruct that state. After a seek such a stream
-decodes to the right samples in the right position, but the noise-substituted
-bands differ from a linear decode for the rest of the stream. The output is the
-same on every run for the same target, and on noisy go-aac encodes the energy of
-each frame stays within 0.1 dB of the linear decode (measured) with a correlation
-of at least 0.96. A stream with no PNS band is bit-exact after a seek.
+After a seek the output is byte for byte what a linear read has from there, unless
+an access unit before the target is damaged. To keep the noise of perceptual noise
+substitution exact, a seek parses every access unit between the current position
+and the target, and one back past the unit last read starts over from the
+beginning of the file. That takes 0.3 to 0.9 s per hour of 48 kHz audio on an
+i7-1260P and 0.9 to 2.4 s on a Raspberry Pi 5. The `Decoder` documentation covers
+untrusted files, network sources and overlapping windows.
+
+An access unit with no audio element decodes to 1024 samples per channel of
+silence and resets the codec, so access unit `i` always starts at sample `i*1024`.
+`NewDecoder` emits nothing for such a unit, so the two outputs differ after one.
 
 ### opusm4a and flacm4a: the go-opus and go-flac bridges
 
