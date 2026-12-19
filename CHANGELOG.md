@@ -12,13 +12,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `Writer.Close` returns an error when `WriterConfig.EncoderDelay` exceeds the media written, instead of writing an edit list that starts past the end of the track and presents nothing. The codec's default delay is exempt, so a clip shorter than its priming can still be written.
+- `Writer.Close` returns an error wrapping `ErrOutOfRange` when the edit list would end past the media written, instead of writing an edit list that runs past the end of the track: when `WriterConfig.EncoderDelay` exceeds the media (the codec's default delay is exempt, so a clip shorter than its priming can still be written), or when `EncoderDelay` plus `WriterConfig.MediaLength` does. With `NoEdit` no edit list is written and `MediaLength` is not checked.
+- `ErrOutOfRange` now also covers these `Writer.Close` refusals, and its message is now "go-m4a: out of range".
+- `aacm4a.EncodeInterleaved` and `flacm4a.EncodeInterleaved` return an error for empty PCM and write nothing. Before, `aacm4a` wrote a file of one priming frame that presents nothing, and `flacm4a` failed at `Close` after writing the file header.
 - The bridges now build against go-flac v1.5.0 and go-opus v1.5.0, and `github.com/tphakala/simd` moves to v1.19.0. Encoded output is unchanged.
 
 ### Fixed
 
 - For an Opus file without an edit list whose media timescale is not 48000, `Info.Duration` and `Reader.SeekTime` took the 48 kHz pre-skip as media ticks and trimmed the wrong length. The pre-skip is now converted, rounding up to a whole tick.
 - `Info.EncoderDelay` reported raw ticks for an edit list in a file with no media timescale (an `mdhd` timescale of 0, or no `mdhd`). It now reads 0, as `Info.Duration` already did.
+- A FLAC track's `fLaC` sample entry declared a `samplesize` of 16 at every bit depth. It now carries the bits per sample from STREAMINFO, as the FLAC in ISOBMFF encapsulation requires and ffmpeg writes, in `Writer` output and in `InitSegment`. Output for 16-bit FLAC, AAC-LC and Opus is unchanged.
+- `opusm4a.EncodeInterleaved` with empty PCM wrote one packet and an edit list that presented 648 samples of silence. It now returns an error and writes nothing.
 
 ## [0.9.0] - 2026-11-15
 

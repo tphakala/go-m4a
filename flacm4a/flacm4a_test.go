@@ -79,12 +79,17 @@ func TestFLACEncodeErrors(t *testing.T) {
 		// A non-byte-aligned bit depth would compute the wrong stride and mis-parse.
 		{"non-byte-aligned bit depth", Config{SampleRate: 44100, Channels: 1, BitDepth: 20}, make([]byte, 12)},
 		{"partial trailing sample", Config{SampleRate: 44100, Channels: 2, BitDepth: 16}, make([]byte, 6)}, // stride 4, 6 bytes
+		// Empty input used to fail only at Close, after the file header was written.
+		{"empty pcm", Config{SampleRate: 44100, Channels: 1, BitDepth: 16}, []byte{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf testutil.WriteSeeker
 			if err := EncodeInterleaved(&buf, tc.cfg, tc.pcm); err == nil {
 				t.Errorf("EncodeInterleaved(%+v) returned nil error, want a validation error", tc.cfg)
+			}
+			if n := len(buf.Bytes()); n != 0 {
+				t.Errorf("EncodeInterleaved wrote %d bytes before failing, want 0", n)
 			}
 		})
 	}

@@ -304,13 +304,17 @@ func appendDescriptor(tag byte, payload []byte) []byte {
 	return append(dst, payload...)
 }
 
+// defaultSampleSize is the ISO/IEC 14496-12 AudioSampleEntry template value for
+// samplesize, which the mp4a and Opus mappings keep.
+const defaultSampleSize = 16
+
 // appendAudioSampleEntry appends the AudioSampleEntry shared by the mp4a, Opus,
 // and fLaC sample entries: the box header for typ, then the 28 bytes of fixed
-// fields (channelcount, samplesize 16, samplerate as a 16.16 value of SampleRate),
-// then the codec-specific child box (esds, dOps, or dfLa). The samplerate 16.16
-// field is valid for rates <= 65535 Hz, which covers 44100/48000 and the 48000 Hz
-// Opus timescale.
-func appendAudioSampleEntry(dst []byte, typ FourCC, channels uint16, sampleRate uint32, child []byte) []byte {
+// fields (channelcount, samplesize as given, samplerate as a 16.16 value of
+// SampleRate), then the codec-specific child box (esds, dOps, or dfLa). The
+// samplerate 16.16 field is valid for rates <= 65535 Hz, which covers 44100/48000
+// and the 48000 Hz Opus timescale.
+func appendAudioSampleEntry(dst []byte, typ FourCC, channels, sampleSize uint16, sampleRate uint32, child []byte) []byte {
 	size := uint32(8 + 28 + len(child))
 	dst = AppendBoxHeader(dst, size, typ)
 	dst = append(dst, 0, 0, 0, 0, 0, 0)  // reserved[6]
@@ -318,7 +322,7 @@ func appendAudioSampleEntry(dst []byte, typ FourCC, channels uint16, sampleRate 
 	dst = appendU32(dst, 0)              // reserved[0]
 	dst = appendU32(dst, 0)              // reserved[1]
 	dst = appendU16(dst, channels)       // channelcount
-	dst = appendU16(dst, 16)             // samplesize
+	dst = appendU16(dst, sampleSize)     // samplesize
 	dst = appendI16(dst, 0)              // pre_defined
 	dst = appendI16(dst, 0)              // reserved
 	dst = appendU32(dst, sampleRate<<16) // samplerate (16.16)
@@ -328,7 +332,7 @@ func appendAudioSampleEntry(dst []byte, typ FourCC, channels uint16, sampleRate 
 // AppendMp4a appends the mp4a AudioSampleEntry followed by the esds child carrying
 // asc.
 func AppendMp4a(dst []byte, channels uint16, sampleRate uint32, asc []byte) []byte {
-	return appendAudioSampleEntry(dst, fourCCMp4a, channels, sampleRate, AppendEsds(nil, asc))
+	return appendAudioSampleEntry(dst, fourCCMp4a, channels, defaultSampleSize, sampleRate, AppendEsds(nil, asc))
 }
 
 // AppendDops appends the OpusSpecificBox (dOps), per the Encapsulation of Opus in
@@ -348,7 +352,7 @@ func AppendDops(dst []byte, channels uint8, preSkip uint16, inputSampleRate uint
 // AppendOpusEntry appends the Opus AudioSampleEntry with its dOps child. sampleRate
 // is the container rate, which the Opus encapsulation fixes at 48000.
 func AppendOpusEntry(dst []byte, channels uint16, sampleRate uint32, dops []byte) []byte {
-	return appendAudioSampleEntry(dst, fourCCOpus, channels, sampleRate, dops)
+	return appendAudioSampleEntry(dst, fourCCOpus, channels, defaultSampleSize, sampleRate, dops)
 }
 
 // AppendDfla appends the FLACSpecificBox (dfLa), per the Encapsulation of FLAC in
@@ -368,14 +372,22 @@ func AppendDfla(dst, streamInfo []byte) []byte {
 // before it is shifted in, or it would wrap.
 const maxSampleEntryRate = 0xFFFF
 
-// AppendFlacEntry appends the fLaC AudioSampleEntry with its dfLa child. sampleRate
-// is the true FLAC rate; a rate above maxSampleEntryRate is reduced with
-// flacSampleEntryRate so the 16.16 samplerate field does not overflow. That field
-// is only a legacy hint: the authoritative rate is the 20-bit value in the dfLa
-// STREAMINFO, and the container timescale carries the true rate too, so the
-// reduction loses nothing a conforming reader relies on.
-func AppendFlacEntry(dst []byte, channels uint16, sampleRate uint32, dfla []byte) []byte {
-	return appendAudioSampleEntry(dst, fourCCFlac, channels, flacSampleEntryRate(sampleRate), dfla)
+// AppendFlacEntry appends the fLaC AudioSampleEntry with a dfLa child built from
+// streamInfo, the STREAMINFO block body. Both fields it derives follow the Xiph
+// "Encapsulation of FLAC in ISOBMFF" section 3.3.1:
+//
+//   - samplesize is the bits per sample the block declares, read with
+//     STREAMINFOBitsPerSample from the same bytes the dfLa carries, so the entry
+//     and its child cannot disagree. It mirrors whatever the block holds; there is
+//     no fallback.
+//   - sampleRate is the true FLAC rate; a rate above maxSampleEntryRate is reduced
+//     with flacSampleEntryRate so the 16.16 samplerate field does not overflow.
+//     That field is only a legacy hint: the authoritative rate is the 20-bit value
+//     in STREAMINFO, and the container timescale carries the true rate too, so the
+//     reduction loses nothing a conforming reader relies on.
+func AppendFlacEntry(dst []byte, channels uint16, sampleRate uint32, streamInfo []byte) []byte {
+	sampleSize := uint16(STREAMINFOBitsPerSample(streamInfo))
+	return appendAudioSampleEntry(dst, fourCCFlac, channels, sampleSize, flacSampleEntryRate(sampleRate), AppendDfla(nil, streamInfo))
 }
 
 // flacSampleEntryRate reduces a FLAC sample rate to one the 16.16 sample-entry

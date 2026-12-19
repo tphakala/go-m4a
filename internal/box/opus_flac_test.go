@@ -4,6 +4,7 @@ package box
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"testing"
 )
@@ -119,10 +120,27 @@ func TestOpusFlacSampleEntriesParse(t *testing.T) {
 	opus := AppendOpusEntry(nil, 2, 48000, dops)
 	assertSampleEntry(t, opus, fourCCOpus, 2, 48000, fourCCDops)
 
+	// A 24-bit STREAMINFO (bps-1 = 23: bit 0 of byte 12 set, high nibble of byte 13
+	// 0x7). The fLaC samplesize must carry that depth, and the dfLa child must wrap
+	// the block exactly once.
 	si := make([]byte, StreamInfoBodyLen)
-	dfla := AppendDfla(nil, si)
-	flac := AppendFlacEntry(nil, 1, 44100, dfla)
+	si[12] = 0x01
+	si[13] = 0x70
+	flac := AppendFlacEntry(nil, 1, 44100, si)
 	assertSampleEntry(t, flac, fourCCFlac, 1, 44100, fourCCDfla)
+	if got := binary.BigEndian.Uint16(flac[26:28]); got != 24 {
+		t.Errorf("fLaC samplesize = %d, want 24 (the STREAMINFO bits per sample)", got)
+	}
+	// The dfLa body starts at entry offset 44: 8 entry header, 28 fixed fields and
+	// the 8-byte dfLa header. ParseDfla rejects a block that is not 34 bytes, so a
+	// double-wrapped child fails here.
+	got, err := ParseDfla(flac[44:])
+	if err != nil {
+		t.Fatalf("ParseDfla: %v", err)
+	}
+	if !bytes.Equal(got, si) {
+		t.Errorf("dfLa STREAMINFO = %x, want %x", got, si)
+	}
 }
 
 // TestFLACSampleEntryRateReduction pins the reduction AppendFlacEntry applies so a
@@ -157,7 +175,7 @@ func TestFLACSampleEntryRateReduction(t *testing.T) {
 		}
 		// The value actually written into the fLaC AudioSampleEntry is the reduced one.
 		si := make([]byte, StreamInfoBodyLen)
-		flac := AppendFlacEntry(nil, 2, tc.rate, AppendDfla(nil, si))
+		flac := AppendFlacEntry(nil, 2, tc.rate, si)
 		assertSampleEntry(t, flac, fourCCFlac, 2, tc.want, fourCCDfla)
 	}
 }
@@ -206,6 +224,36 @@ func TestSTREAMINFOChannels(t *testing.T) {
 	// caller can treat 0 as "unknown" rather than read past the slice.
 	if got := STREAMINFOChannels(make([]byte, 12)); got != 0 {
 		t.Errorf("STREAMINFOChannels(short) = %d, want 0", got)
+	}
+}
+
+func TestSTREAMINFOBitsPerSample(t *testing.T) {
+	// The 5-bit field stores bits-per-sample minus 1: its high bit is bit 0 of byte 12
+	// and its low four bits the high nibble of byte 13, per RFC 9639 section 8.2. Set
+	// every neighbouring bit (rate low nibble 0xF, eight channels, total-samples high
+	// nibble 0xF) so a missing mask or the wrong nibble shows up, and check the
+	// neighbours still read back.
+	rate := uint32(0xBB8F)
+	for depth := 1; depth <= 32; depth++ {
+		bps := byte(depth - 1)
+		si := make([]byte, StreamInfoBodyLen)
+		si[10] = byte(rate >> 12)
+		si[11] = byte(rate >> 4)
+		si[12] = byte(rate<<4) | 7<<1 | bps>>4
+		si[13] = bps<<4 | 0x0F
+		if got := STREAMINFOBitsPerSample(si); got != depth {
+			t.Errorf("STREAMINFOBitsPerSample(%d-bit packed) = %d, want %d", depth, got, depth)
+		}
+		if got := STREAMINFOChannels(si); got != 8 {
+			t.Errorf("STREAMINFOChannels with %d-bit packed = %d, want 8", depth, got)
+		}
+		if got := STREAMINFOSampleRate(si); got != rate {
+			t.Errorf("STREAMINFOSampleRate with %d-bit packed = %#x, want %#x", depth, got, rate)
+		}
+	}
+	// The field reaches into byte 13, so a 13-byte block is too short and yields 0.
+	if got := STREAMINFOBitsPerSample(make([]byte, 13)); got != 0 {
+		t.Errorf("STREAMINFOBitsPerSample(short) = %d, want 0", got)
 	}
 }
 

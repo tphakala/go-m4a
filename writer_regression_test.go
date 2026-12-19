@@ -5,6 +5,7 @@ package m4a
 import (
 	"bytes"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/tphakala/go-m4a/internal/testutil"
@@ -181,29 +182,38 @@ func TestWriterEditListClamp(t *testing.T) {
 	}
 }
 
-// TestCloseRejectsDelayPastMedia pins that Close refuses a configured EncoderDelay
-// longer than the media, and only that: a delay equal to the media is written, and
-// so is the codec's default on a shorter clip, left at zero or spelled out.
-func TestCloseRejectsDelayPastMedia(t *testing.T) {
+// TestCloseRejectsEditPastMedia pins that Close refuses, with ErrOutOfRange, an edit
+// list that ends past the media: a configured EncoderDelay longer than the media, or
+// a MediaLength that ends past it once the delay is skipped. An edit that ends
+// exactly at the media is written, and so is the codec's default delay on a shorter
+// clip, left at zero or spelled out, but that exemption does not cover MediaLength.
+func TestCloseRejectsEditPastMedia(t *testing.T) {
 	aac := WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k}
 	opus := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312}
 	longPreSkip := opus
 	longPreSkip.OpusPreSkip = 3840
 	for _, tc := range []struct {
-		name  string
-		cfg   WriterConfig
-		delay int
-		media uint32
-		ok    bool
+		name        string
+		cfg         WriterConfig
+		delay       int
+		mediaLength int64
+		media       uint32
+		ok          bool
 	}{
-		{"one past the media", aac, 2049, 2048, false},
-		{"equal to the media", aac, 2048, 2048, true},
-		{"default at zero", opus, 0, 120, true},
-		{"default spelled out", opus, 312, 120, true},
-		{"default is the configured pre-skip", longPreSkip, 0, 960, true},
+		{"one past the media", aac, 2049, 0, 2048, false},
+		{"equal to the media", aac, 2048, 0, 2048, true},
+		{"default at zero", opus, 0, 0, 120, true},
+		{"default spelled out", opus, 312, 0, 120, true},
+		{"default is the configured pre-skip", longPreSkip, 0, 0, 960, true},
+		{"media length ends one past the media", aac, 0, 1025, 2048, false},
+		{"media length ends at the media", aac, 0, 1024, 2048, true},
+		{"media length after a default delay longer than the clip", opus, 0, 1, 120, false},
+		{"media length MaxInt64", aac, 0, math.MaxInt64, 2048, false},
+		{"NoEdit writes no edit list so media length is not checked", aac, NoEdit, 4096, 2048, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.cfg.EncoderDelay = tc.delay
+			tc.cfg.MediaLength = tc.mediaLength
 			w, err := NewWriter(&testutil.WriteSeeker{}, tc.cfg)
 			if err != nil {
 				t.Fatalf("NewWriter: %v", err)
@@ -211,8 +221,12 @@ func TestCloseRejectsDelayPastMedia(t *testing.T) {
 			if err := w.WriteFrameDuration([]byte{1, 2, 3}, tc.media); err != nil {
 				t.Fatalf("WriteFrameDuration: %v", err)
 			}
-			if err := w.Close(); (err == nil) != tc.ok {
+			err = w.Close()
+			if (err == nil) != tc.ok {
 				t.Errorf("Close = %v, want success %t", err, tc.ok)
+			}
+			if !tc.ok && !errors.Is(err, ErrOutOfRange) {
+				t.Errorf("Close = %v, want ErrOutOfRange", err)
 			}
 		})
 	}

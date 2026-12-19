@@ -13,10 +13,11 @@ import (
 	m4a "github.com/tphakala/go-m4a"
 )
 
-// TestEncodeInterleavedErrors covers the two input-rejection paths of
+// TestEncodeInterleavedErrors covers the three input-rejection paths of
 // EncodeInterleaved: a PCM buffer that is not a whole number of interleaved
-// samples, and a sample rate with no AAC AudioSpecificConfig. Both must return an
-// error rather than write a malformed file or panic.
+// samples, an empty PCM buffer, and a sample rate with no AAC AudioSpecificConfig.
+// Each must return an error and write nothing rather than write a malformed file
+// or panic.
 func TestEncodeInterleavedErrors(t *testing.T) {
 	tests := []struct {
 		name string
@@ -29,6 +30,13 @@ func TestEncodeInterleavedErrors(t *testing.T) {
 			name: "odd length pcm",
 			cfg:  aacpcm.Config{SampleRate: 48000, BitDepth: 16, Channels: 1},
 			pcm:  []byte{0, 1, 2, 3, 4},
+		},
+		{
+			// Empty input used to produce a file of one priming frame that presents
+			// nothing. A non-nil empty slice, so a nil-only check would not pass.
+			name: "empty pcm",
+			cfg:  aacpcm.Config{SampleRate: 48000, BitDepth: 16, Channels: 1},
+			pcm:  []byte{},
 		},
 		{
 			// 12345 Hz is not an AAC rate, so encoding must fail before any bytes
@@ -51,6 +59,9 @@ func TestEncodeInterleavedErrors(t *testing.T) {
 			}()
 			if err == nil {
 				t.Fatal("EncodeInterleaved succeeded, want an error")
+			}
+			if n := len(ws.Bytes()); n != 0 {
+				t.Errorf("EncodeInterleaved wrote %d bytes before failing, want 0", n)
 			}
 		})
 	}

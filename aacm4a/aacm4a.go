@@ -11,6 +11,7 @@ package aacm4a
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -42,7 +43,8 @@ var aacSampleRates = [...]int{
 // EncodeInterleaved encodes interleaved little-endian signed integer PCM as an
 // AAC-LC .m4a to w, with an edit list that trims the encoder priming so the file
 // is sample-accurate and gapless. cfg is the same go-aac pcm.Config used for
-// ADTS encoding (SampleRate 44100/48000, BitDepth 16/24/32, Channels 1/2).
+// ADTS encoding (SampleRate 44100/48000, BitDepth 16/24/32, Channels 1/2). Empty
+// pcm returns an error and nothing is written to w.
 func EncodeInterleaved(w io.WriteSeeker, cfg aacpcm.Config, pcm []byte) error {
 	// Reject a partial trailing sample up front, with this package's prefix, so
 	// the message names the container bridge rather than the encoder. A zero or
@@ -51,6 +53,9 @@ func EncodeInterleaved(w io.WriteSeeker, cfg aacpcm.Config, pcm []byte) error {
 	stride := cfg.Channels * (cfg.BitDepth / 8)
 	if stride > 0 && len(pcm)%stride != 0 {
 		return fmt.Errorf("go-m4a/aacm4a: PCM length %d is not a whole number of %d-byte interleaved samples", len(pcm), stride)
+	}
+	if len(pcm) == 0 {
+		return errors.New("go-m4a/aacm4a: empty PCM")
 	}
 
 	// Encode the whole clip to an in-memory ADTS stream. This validates cfg (a
