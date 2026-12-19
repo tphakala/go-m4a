@@ -296,6 +296,11 @@ func DecodeInterleavedLimit(r io.ReadSeeker, maxBytes int) ([]byte, m4a.Info, er
 // priming and padding DecodeInterleaved returns, so the same Info.EncoderDelay and
 // Info.PresentedSamples trimming described there applies.
 //
+// fn gets only PCM, and m4a.Info is returned after the last call. A caller that needs
+// the format before the first one, to refuse a layout it cannot write or to set up an
+// output, opens r with m4a.NewReader first and reads Info; r can then be passed here as
+// it is, without rewinding it.
+//
 // The slice handed to fn aliases a buffer reused across packets and is valid only
 // until fn returns; fn copies whatever it needs to keep. An error from fn stops
 // the decode and is returned as-is, so a caller can break out early on its own
