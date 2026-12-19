@@ -350,19 +350,9 @@ including the Opus pre-skip priming and the trailing padding, so trim
 `info.EncoderDelay` leading samples then keep `info.PresentedSamples` per channel for
 sample-accurate output, with the same exceptions as above. `flacm4a` needs no trimming (FLAC has no priming).
 
-`opusm4a` returns channels in the order the file's mapping table gives. For mapping
-family 1 (surround) that is Vorbis order, which at 3 channels and at 5 or more is not
-the WAV order `flacm4a` returns:
-
-- 3: L C R
-- 4: FL FR RL RR
-- 5: FL FC FR RL RR
-- 6: FL FC FR RL RR LFE
-- 7: FL FC FR SL SR RC LFE
-- 8: FL FC FR SL SR RL RR LFE
-
-Family 255 gives its channels no speaker meaning. The family is byte 10 of
-`info.CodecConfig`.
+`opusm4a` returns channels in the file's mapping order. For mapping family 1
+(surround) that is Vorbis order, which at 3 channels and at 5 or more is not the WAV
+order `flacm4a` returns; the `opusm4a.DecodeInterleaved` documentation lists it.
 
 Both `DecodeInterleaved` calls stop at `m4a.DefaultMaxDecodedBytes`. For a file
 the caller did not produce, or one longer than that ceiling, decode it a frame at
