@@ -14,11 +14,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	aacpcm "github.com/tphakala/go-aac/pcm"
+	flacpcm "github.com/tphakala/go-flac/pcm"
 
 	m4a "github.com/tphakala/go-m4a"
 	"github.com/tphakala/go-m4a/aacm4a"
@@ -196,6 +199,8 @@ type facts struct {
 	brand          string
 	topLevel       []string
 	movieTimescale uint32
+	movieDuration  uint64 // mvhd duration, in the movie timescale
+	trackDuration  uint64 // tkhd duration, in the movie timescale
 	mediaTimescale uint32
 	mediaDuration  uint64
 	hasEdit        bool
@@ -203,17 +208,23 @@ type facts struct {
 	editSegment    uint64 // segment_duration, in the movie timescale
 	sampleCount    uint32 // stsz sample_count: the number of access units
 	sttsDuration   uint64 // sum of the stts sample_count * sample_delta runs
+	sttsRuns       []box.SttsRun
+	entryRate      int // sample entry samplerate; Info.SampleRate does not come from it
+	entryChannels  int // sample entry channelcount, which the Reader overrides from the codec's own box
+	entryBitDepth  int // sample entry samplesize
 }
 
 var (
 	fourccMvhd = box.NewFourCC("mvhd")
 	fourccTrak = box.NewFourCC("trak")
+	fourccTkhd = box.NewFourCC("tkhd")
 	fourccEdts = box.NewFourCC("edts")
 	fourccElst = box.NewFourCC("elst")
 	fourccMdia = box.NewFourCC("mdia")
 	fourccMdhd = box.NewFourCC("mdhd")
 	fourccMinf = box.NewFourCC("minf")
 	fourccStbl = box.NewFourCC("stbl")
+	fourccStsd = box.NewFourCC("stsd")
 	fourccStsz = box.NewFourCC("stsz")
 	fourccStts = box.NewFourCC("stts")
 )
@@ -245,13 +256,12 @@ func inspect(t *testing.T, data []byte) facts {
 	}
 
 	mvhd := child(t, moov, fourccMvhd)
-	ts, _, err := box.ParseMvhd(mvhd)
-	if err != nil {
+	if f.movieTimescale, f.movieDuration, err = box.ParseMvhd(mvhd); err != nil {
 		t.Fatalf("mvhd: %v", err)
 	}
-	f.movieTimescale = ts
 
 	trak := child(t, moov, fourccTrak)
+	f.trackDuration = tkhdDuration(child(t, trak, fourccTkhd))
 	if edts, ok, err := box.FindChild(trak, fourccEdts); err != nil {
 		t.Fatalf("edts: %v", err)
 	} else if ok {
@@ -274,10 +284,32 @@ func inspect(t *testing.T, data []byte) facts {
 	if _, f.sampleCount, _, err = box.ParseStsz(child(t, stbl, fourccStsz)); err != nil {
 		t.Fatalf("stsz: %v", err)
 	}
-	if _, f.sttsDuration, err = box.ParseStts(child(t, stbl, fourccStts)); err != nil {
+	stts := child(t, stbl, fourccStts)
+	if _, f.sttsDuration, err = box.ParseStts(stts); err != nil {
 		t.Fatalf("stts: %v", err)
 	}
+	if f.sttsRuns, err = box.ParseSttsRuns(stts); err != nil {
+		t.Fatalf("stts: %v", err)
+	}
+	// stsd body: version/flags, entry_count, then the one sample entry's box header.
+	entry := child(t, stbl, fourccStsd)[16:]
+	channels, rate, _, err := box.ParseAudioSampleEntry(entry)
+	if err != nil {
+		t.Fatalf("stsd: %v", err)
+	}
+	f.entryRate, f.entryChannels = int(rate), int(channels)
+	f.entryBitDepth = int(binary.BigEndian.Uint16(entry[18:]))
 	return f
+}
+
+// tkhdDuration reads the duration of a tkhd body, which box.ParseTkhd does not
+// return: it follows version/flags, the creation and modification times (8 bytes
+// each in version 1, else 4), track_ID and a reserved word.
+func tkhdDuration(tkhd []byte) uint64 {
+	if tkhd[0] == 1 {
+		return binary.BigEndian.Uint64(tkhd[28:])
+	}
+	return uint64(binary.BigEndian.Uint32(tkhd[20:]))
 }
 
 func child(t *testing.T, payload []byte, typ box.FourCC) []byte {
@@ -295,7 +327,7 @@ func child(t *testing.T, payload []byte, typ box.FourCC) []byte {
 // presentation returns the edit list's priming trim and presented length, both
 // in media-timescale samples. Without an edit list, or with an empty edit
 // (media_time -1), the whole media is presented.
-func (f facts) presentation() (start, length int64) {
+func (f *facts) presentation() (start, length int64) {
 	if !f.hasEdit || f.editMediaTime < 0 {
 		return 0, int64(f.mediaDuration)
 	}
@@ -314,6 +346,11 @@ func (f facts) presentation() (start, length int64) {
 // much as the container. The lossy frame and duration fields follow the
 // encoder's framing and flush, so a codec dependency bump can move them
 // legitimately; regenerate and review the diff when it does.
+//
+// The format fields come from the file, not the corpus table, except that an Opus
+// rate is always 48000. FLAC declares BitDepth and SourceSamples in STREAMINFO; for
+// a lossy file they are the sample entry's samplesize and Info.PresentedSamples.
+// FLAC's samplesize is not checked: the writer puts 16 there at every depth.
 type record struct {
 	Codec            codecName `json:"codec"`
 	SampleRate       int       `json:"sample_rate"`
@@ -362,10 +399,10 @@ func runCase(t *testing.T, c corpusCase) roundTrip {
 	}
 	rt.rec = record{
 		Codec:            c.codec,
-		SampleRate:       c.sampleRate,
-		Channels:         c.channels,
-		BitDepth:         c.bitDepth,
-		SourceSamples:    c.samples,
+		SampleRate:       info.SampleRate,
+		Channels:         info.Channels,
+		BitDepth:         f.entryBitDepth,
+		SourceSamples:    int(info.PresentedSamples),
 		Brand:            f.brand,
 		TopLevelBoxes:    f.topLevel,
 		Timescale:        f.mediaTimescale,
@@ -378,19 +415,27 @@ func runCase(t *testing.T, c corpusCase) roundTrip {
 		PresentedSamples: len(rt.trimmed) / fb,
 	}
 	if c.lossless() {
+		fd, err := flacpcm.NewFrameDecoder(info.CodecConfig)
+		if err != nil {
+			t.Fatalf("STREAMINFO: %v", err)
+		}
+		si := fd.StreamInfo()
+		rt.rec.BitDepth, rt.rec.SourceSamples = si.BitDepth, int(si.TotalSamples)
 		sum := md5.Sum(rt.trimmed) //nolint:gosec // G401: fingerprint, not security.
 		rt.rec.PCMMD5 = hex.EncodeToString(sum[:])
 	}
 
-	checkStructure(t, c, f, &info)
+	checkStructure(t, c, &f, &info)
+	checkDeclaredFormat(t, c, &f, &info, &rt.rec)
 	// mdhd declares how much media the track holds, and the decode is what the
 	// frames actually hold, so the two must agree: an mdhd that overstates or
 	// understates the media, or a demux that reads too few or too many frames,
 	// breaks this even when the edit list still fits inside the decode. The stts
 	// runs must sum to the same duration, which catches a sample table whose
 	// durations do not add up to mdhd (for example FLAC's short last block timed
-	// as a full one); it cannot see runs reordered with the same sum. (NewReader
-	// already rejects an stts sample count that disagrees with stsz.)
+	// as a full one). Every unit lasts the same except a shorter last one, which
+	// catches runs reordered with the same sum. (NewReader already rejects an stts
+	// sample count that disagrees with stsz.)
 	// Info.FrameCount is reported rather than used to bound the decode, so it is
 	// checked against the stsz sample count directly.
 	if uint64(decoded) != f.mediaDuration {
@@ -398,6 +443,9 @@ func runCase(t *testing.T, c corpusCase) roundTrip {
 	}
 	if f.sttsDuration != f.mediaDuration {
 		t.Errorf("stts durations sum to %d, but mdhd declares %d", f.sttsDuration, f.mediaDuration)
+	}
+	if r := f.sttsRuns; len(r) != 1 && (len(r) != 2 || r[1].Count != 1 || r[1].Delta >= r[0].Delta) {
+		t.Errorf("stts runs %v, want equal durations with at most one shorter unit at the end", r)
 	}
 	if info.FrameCount != int(f.sampleCount) {
 		t.Errorf("Info.FrameCount %d, but stsz holds %d samples", info.FrameCount, f.sampleCount)
@@ -411,7 +459,7 @@ func runCase(t *testing.T, c corpusCase) roundTrip {
 // checkStructure asserts the invariants of this writer's output, independent of
 // the baseline. Some are policy rather than format rules (equal movie and media
 // timescales, no edit list on FLAC), so it does not apply to other muxers' files.
-func checkStructure(t *testing.T, c corpusCase, f facts, info *m4a.Info) {
+func checkStructure(t *testing.T, c corpusCase, f *facts, info *m4a.Info) {
 	t.Helper()
 	if len(f.topLevel) == 0 || f.topLevel[0] != "ftyp" {
 		t.Errorf("top-level boxes %v: ftyp must come first", f.topLevel)
@@ -450,6 +498,59 @@ func checkStructure(t *testing.T, c corpusCase, f facts, info *m4a.Info) {
 	wantDur := time.Duration(length) * time.Second / time.Duration(c.sampleRate)
 	if d := info.Duration - wantDur; d < -time.Microsecond || d > time.Microsecond {
 		t.Errorf("Info.Duration %v, want %v", info.Duration, wantDur)
+	}
+}
+
+// checkDeclaredFormat asserts that the format the file declares is the case's, and
+// that the sample entry's rate and channel count, the mvhd and tkhd durations and
+// the dOps PreSkip, which repeat values held elsewhere, agree with it.
+func checkDeclaredFormat(t *testing.T, c corpusCase, f *facts, info *m4a.Info, rec *record) {
+	t.Helper()
+	if rec.SampleRate != c.sampleRate || rec.Channels != c.channels || rec.BitDepth != c.bitDepth || rec.SourceSamples != c.samples {
+		t.Errorf("file declares %d Hz, %d ch, %d-bit, %d samples, want %d Hz, %d ch, %d-bit, %d samples",
+			rec.SampleRate, rec.Channels, rec.BitDepth, rec.SourceSamples, c.sampleRate, c.channels, c.bitDepth, c.samples)
+	}
+	// Every corpus rate fits the 16-bit samplerate; above that FLAC writes a reduced one.
+	if f.entryRate != c.sampleRate || f.entryChannels != c.channels {
+		t.Errorf("sample entry declares %d Hz, %d ch, want %d Hz, %d ch", f.entryRate, f.entryChannels, c.sampleRate, c.channels)
+	}
+	// The movie and media timescales are equal here (checkStructure), so the header
+	// durations are the presented length itself.
+	if want := uint64(c.samples); f.movieDuration != want || f.trackDuration != want {
+		t.Errorf("mvhd and tkhd durations %d and %d, want the presented length %d", f.movieDuration, f.trackDuration, want)
+	}
+	if c.codec == codecOpus {
+		_, preSkip, _, err := box.ParseDops(info.CodecConfig)
+		if err != nil {
+			t.Fatalf("dOps: %v", err)
+		}
+		if int64(preSkip) != f.editMediaTime {
+			t.Errorf("dOps PreSkip %d != edit media_time %d", preSkip, f.editMediaTime)
+		}
+	}
+}
+
+// drift lists the baseline fields that differ, one line per field by JSON name.
+func drift(got, want *record) []string {
+	var out []string
+	w := reflect.ValueOf(want).Elem()
+	for field, v := range reflect.ValueOf(got).Elem().Fields() {
+		if gv, wv := v.Interface(), w.FieldByIndex(field.Index).Interface(); !reflect.DeepEqual(gv, wv) {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			out = append(out, fmt.Sprintf("%s: got %v, want %v", name, gv, wv))
+		}
+	}
+	return out
+}
+
+func TestDriftNamesOnlyChangedFields(t *testing.T) {
+	want := record{Codec: codecFLAC, TopLevelBoxes: []string{"ftyp", "mdat", "moov"}, FrameCount: 3, PCMMD5: "aa"}
+	got := want
+	got.TopLevelBoxes = []string{"ftyp", "moov", "mdat"}
+	got.PCMMD5 = "bb"
+	lines := []string{"top_level_boxes: got [ftyp moov mdat], want [ftyp mdat moov]", "pcm_md5: got bb, want aa"}
+	if d := drift(&got, &want); !slices.Equal(d, lines) {
+		t.Errorf("drift = %q, want %q", d, lines)
 	}
 }
 
@@ -563,13 +664,8 @@ func TestContainerIntegrity(t *testing.T) {
 			t.Errorf("case %s has no baseline entry; regenerate with -update", name)
 			continue
 		}
-		gj, gerr := json.MarshalIndent(g, "", "  ")
-		wj, werr := json.MarshalIndent(w, "", "  ")
-		if gerr != nil || werr != nil {
-			t.Fatalf("marshal %s: %v, %v", name, gerr, werr)
-		}
-		if !bytes.Equal(gj, wj) {
-			t.Errorf("%s drifted from the baseline.\ngot:  %s\nwant: %s\nIf the change is intended, regenerate with -update and review the diff.", name, gj, wj)
+		if d := drift(&g, &w); len(d) > 0 {
+			t.Errorf("%s drifted from the baseline:\n  %s\nIf the change is intended, regenerate with -update and review the diff.", name, strings.Join(d, "\n  "))
 		}
 	}
 }

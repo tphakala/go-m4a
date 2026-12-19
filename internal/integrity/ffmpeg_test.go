@@ -114,7 +114,7 @@ func TestFFmpegRemuxReadsBack(t *testing.T) {
 			// media timescale (rounding to nearest), clipped to the media end, and
 			// converted to time rounding down, so the match is exact.
 			if f.hasEdit && f.movieTimescale > 0 {
-				want := expectedDuration(f)
+				want := expectedDuration(&f)
 				if info.Duration != want {
 					t.Errorf("ffmpeg's remux: Info.Duration %v, want %v (edit segment %d at movie timescale %d)",
 						info.Duration, want, f.editSegment, f.movieTimescale)
@@ -156,7 +156,7 @@ func TestFFmpegRemuxReadsBack(t *testing.T) {
 // with one edit: floor((min(start+round(segment*mediaTS/movieTS), mediaEnd)-start)
 // * 1e9 / mediaTS), computed with big integers so it shares no code with the
 // Reader.
-func expectedDuration(f facts) time.Duration {
+func expectedDuration(f *facts) time.Duration {
 	mts := new(big.Int).SetUint64(uint64(f.mediaTimescale))
 	seg := new(big.Int).SetUint64(f.editSegment)
 	seg.Mul(seg, mts)
