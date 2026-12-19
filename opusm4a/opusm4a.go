@@ -290,7 +290,7 @@ func DecodeInterleavedLimit(r io.ReadSeeker, maxBytes int) ([]byte, m4a.Info, er
 // nothing, so a stream of any length decodes in the memory of a single packet plus
 // the decoder state, which is what makes it the shape to reach for with input the
 // caller did not produce. The state depends on the file's streams, not on its
-// length: under 0.1 MB for stereo, about 0.3 MB for 5.1, and about 0.5 MB for the
+// length: about 0.1 MB for stereo, about 0.3 MB for 5.1, and about 0.5 MB for the
 // most a file can ask for, 8 mono streams. The PCM has the same channel order, priming
 // and padding DecodeInterleaved returns, so the same Info.EncoderDelay and
 // Info.PresentedSamples trimming described there applies.
