@@ -70,8 +70,9 @@ var (
 
 	// ErrOutOfRange is returned by Reader.SeekSample for a sample index outside
 	// [0, Info().FrameCount), by Reader.SeekTime for a time before 0 or at or past
-	// the presented end, and by Writer.Close when WriterConfig.EncoderDelay, or
-	// EncoderDelay plus MediaLength, would end the edit list past the media written.
+	// the presented end, and by Writer.Close when WriterConfig.EncoderDelay exceeds
+	// the media written (the codec's default delay is exempt), or when EncoderDelay
+	// plus MediaLength, the default delay included, would end the edit list past it.
 	// It is a verdict on the caller's argument, not on the file, so it is kept
 	// distinct from ErrCorrupt: a player that maps a seek time past the end can
 	// match it and clamp.
