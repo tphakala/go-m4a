@@ -283,7 +283,8 @@ another shape listed above): `Duration` is then the sum of the presented edits,
 `PresentedSamples` is that sum taken from the start of the first one and cut at
 the end of the media, and skipping and keeping does not reproduce the splice. Nor
 does it apply to a file that declares no media timescale or no media length,
-where `PresentedSamples` is 0.
+where `PresentedSamples` is 0, or to one with an access unit that has no audio
+element, for which `NewDecoder` emits nothing.
 
 To read a window from the middle of a long file without a full decode of what comes
 before it, use `NewSeekableDecoder`. It returns an `*aacm4a.Decoder` that streams

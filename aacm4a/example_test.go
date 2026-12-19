@@ -14,7 +14,7 @@ import (
 )
 
 // ExampleNewSeekableDecoder reads a three second window that starts at ten
-// seconds, without decoding the first ten.
+// seconds, without a full decode of the first ten.
 func ExampleNewSeekableDecoder() {
 	f, err := os.Open("recording.m4a")
 	if err != nil {
