@@ -60,9 +60,11 @@ tasks:
       # The reader and fragment writer parse and emit untrusted container bytes;
       # the reservation targets are pure arithmetic that sizes a make. This is a
       # smoke run, not a substitute for a long local fuzz session.
-      - go test -run='^$' -fuzz=FuzzReader -fuzztime={{.FUZZ_TIME}} .
-      - go test -run='^$' -fuzz=FuzzFragmentWriter -fuzztime={{.FUZZ_TIME}} .
-      - go test -run='^$' -fuzz=FuzzShouldTrim -fuzztime={{.FUZZ_TIME}} ./internal/reservation
+      # -fuzzminimizetime=1x keeps input minimization from using up the run; the
+      # fuzz job in .github/workflows/ci.yml has the measurement.
+      - go test -run='^$' -fuzz=FuzzReader -fuzztime={{.FUZZ_TIME}} -fuzzminimizetime=1x .
+      - go test -run='^$' -fuzz=FuzzFragmentWriter -fuzztime={{.FUZZ_TIME}} -fuzzminimizetime=1x .
+      - go test -run='^$' -fuzz=FuzzShouldTrim -fuzztime={{.FUZZ_TIME}} -fuzzminimizetime=1x ./internal/reservation
 
   vet:
     desc: Run go vet for amd64, arm64 and 386, and compile the ruleguard matchers

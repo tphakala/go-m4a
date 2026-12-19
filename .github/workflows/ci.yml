@@ -217,31 +217,37 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+      # Every run below passes -fuzzminimizetime=1x. Go spends up to 60 s by default
+      # minimizing each input that reaches new code, and on container-sized inputs
+      # that holds every worker for the whole budget: FuzzReader did about 2,000
+      # executions in 12 s with the default and 500,000 with the cap. A crasher is
+      # saved unminimized; minimize it in a local run.
+      #
       # A short bounded run of the demuxer fuzz target on every build. The
       # reader parses untrusted bytes, so this guards against panics and
       # unbounded allocation on malformed input; a crash is committed under
       # testdata/fuzz as a regression seed.
       - name: Fuzz reader
-        run: go test -run='^$' -fuzz=FuzzReader -fuzztime=30s .
+        run: go test -run='^$' -fuzz=FuzzReader -fuzztime=30s -fuzzminimizetime=1x .
       # The segment writer computes trun's data_offset rather than copying it, so
       # a layout mistake shows up as silently wrong output instead of an error.
       # This target asserts the offset resolves to the mdat payload every time.
       - name: Fuzz fragment writer
-        run: go test -run='^$' -fuzz=FuzzFragmentWriter -fuzztime=30s .
+        run: go test -run='^$' -fuzz=FuzzFragmentWriter -fuzztime=30s -fuzzminimizetime=1x .
       # The reservation arithmetic is a pure function of numbers a file declares
       # about itself, and its result goes straight into a make. These targets
       # prove the bounds hold for every input rather than for the table rows
       # someone thought of, and they need no fixtures and no codec, so they run
       # at millions of executions per second.
       - name: Fuzz flacm4a reservation
-        run: go test -run='^$' -fuzz=FuzzPCMReservation -fuzztime=20s ./flacm4a
+        run: go test -run='^$' -fuzz=FuzzPCMReservation -fuzztime=20s -fuzzminimizetime=1x ./flacm4a
       - name: Fuzz opusm4a reservation
-        run: go test -run='^$' -fuzz=FuzzPCMReservation -fuzztime=20s ./opusm4a
+        run: go test -run='^$' -fuzz=FuzzPCMReservation -fuzztime=20s -fuzzminimizetime=1x ./opusm4a
       # ShouldTrim moved to internal/reservation in the moov de-dup refactor; fuzz it
       # where it now lives rather than in the bridges, where -fuzz matches nothing and
       # would pass without running.
       - name: Fuzz reservation trim policy
-        run: go test -run='^$' -fuzz=FuzzShouldTrim -fuzztime=20s ./internal/reservation
+        run: go test -run='^$' -fuzz=FuzzShouldTrim -fuzztime=20s -fuzzminimizetime=1x ./internal/reservation
       # The box table parsers turn an attacker-controlled entry count into a make,
       # so the entry-count-versus-payload bound is the MP4 table-expansion defence.
       # FuzzReader reaches them only through full container framing; these hit each
@@ -249,18 +255,18 @@ jobs:
       - name: Fuzz box parsers
         run: |
           for target in FuzzParseStsz FuzzParseStsc FuzzParseStco FuzzParseCo64 FuzzParseStts FuzzParseDfla FuzzParseDops FuzzParseElst FuzzParseTfhd FuzzParseTrun; do
-            go test -run='^$' -fuzz="$target" -fuzztime=10s ./internal/box
+            go test -run='^$' -fuzz="$target" -fuzztime=10s -fuzzminimizetime=1x ./internal/box
           done
       # The bridges hand attacker-controlled container bytes to third-party codecs.
       # These targets assert the bridge's own contract (no panic, decoded size within
       # the ceiling) and, for FLAC, the lossless round-trip property. They decode real
-      # audio so they run at tens of executions per second, not millions; the value is
+      # audio so they run at thousands of executions per second, not millions; the value is
       # the seed corpus growing across builds, so the per-build budget stays short.
       - name: Fuzz flacm4a bridge
         run: |
-          go test -run='^$' -fuzz=FuzzRoundTrip -fuzztime=20s ./flacm4a
-          go test -run='^$' -fuzz=FuzzDecodeInterleaved -fuzztime=20s ./flacm4a
+          go test -run='^$' -fuzz=FuzzRoundTrip -fuzztime=20s -fuzzminimizetime=1x ./flacm4a
+          go test -run='^$' -fuzz=FuzzDecodeInterleaved -fuzztime=20s -fuzzminimizetime=1x ./flacm4a
       - name: Fuzz opusm4a bridge
-        run: go test -run='^$' -fuzz=FuzzDecodeInterleaved -fuzztime=20s ./opusm4a
+        run: go test -run='^$' -fuzz=FuzzDecodeInterleaved -fuzztime=20s -fuzzminimizetime=1x ./opusm4a
       - name: Fuzz aacm4a bridge
-        run: go test -run='^$' -fuzz=FuzzSeekableDecoder -fuzztime=20s ./aacm4a
+        run: go test -run='^$' -fuzz=FuzzSeekableDecoder -fuzztime=20s -fuzzminimizetime=1x ./aacm4a
