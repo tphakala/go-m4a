@@ -360,6 +360,7 @@ func TestNewWriterErrors(t *testing.T) {
 		{"asc too short", WriterConfig{SampleRate: 48000, Channels: 1, ASC: []byte{0x11}}},
 		{"unsupported rate", WriterConfig{SampleRate: 12345, Channels: 1, ASC: ascMono48k}},
 		{"negative media length", WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k, MediaLength: -1}},
+		{"media length with NoEdit", WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k, EncoderDelay: NoEdit, MediaLength: 1}},
 		{"invalid encoder delay", WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k, EncoderDelay: -2}},
 	}
 	for _, tc := range tests {

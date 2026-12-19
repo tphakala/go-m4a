@@ -44,8 +44,9 @@ func TestValidateFLACConfig(t *testing.T) {
 			cfg:  WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: nil},
 		},
 		{
-			name: "all-zero placeholder accepted on the plain path",
-			cfg:  WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: make([]byte, flacStreamInfoLen)},
+			name:    "all-zero STREAMINFO",
+			cfg:     WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: make([]byte, flacStreamInfoLen)},
+			wantErr: "0 Hz disagrees",
 		},
 		{
 			name: "populated STREAMINFO agreeing with the config",
@@ -78,10 +79,10 @@ func TestValidateFLACConfig(t *testing.T) {
 	}
 }
 
-// TestValidateFlacStreamInfo pins the cross-check helper directly, including the two
-// no-op cases (non-34-byte length and the all-zero placeholder) and the malformed
-// zero-rate block that must NOT be mistaken for the placeholder. Messages here are
-// not "go-m4a:"-prefixed by design; the callers add the package prefix.
+// TestValidateFlacStreamInfo pins the cross-check helper directly, including the
+// no-op case (a non-34-byte length) and the all-zero block, whose rate of 0 never
+// agrees with a config. Messages here are not "go-m4a:"-prefixed by design; the
+// callers add the package prefix.
 func TestValidateFlacStreamInfo(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -98,10 +99,11 @@ func TestValidateFlacStreamInfo(t *testing.T) {
 			sampleRate: 44100,
 		},
 		{
-			name:       "all-zero placeholder is a no-op",
+			name:       "all-zero block",
 			streamInfo: make([]byte, flacStreamInfoLen),
-			channels:   1,
+			channels:   1, // the count an all-zero block declares, so only the rate disagrees
 			sampleRate: 44100,
+			wantErr:    "0 Hz disagrees",
 		},
 		{
 			name:       "populated block agreeing with the config",
@@ -124,13 +126,6 @@ func TestValidateFlacStreamInfo(t *testing.T) {
 			wantErr:    "channel count",
 		},
 		{
-			name:       "zero-rate block that is not the placeholder",
-			streamInfo: flacStreamInfo(0, 2), // rate 0 but channel bits set, so not all-zero
-			channels:   2,
-			sampleRate: 44100,
-			wantErr:    "0 Hz disagrees", // the rate-0 block is cross-checked, not treated as the placeholder
-		},
-		{
 			name:       "populated block agreeing at eight channels",
 			streamInfo: flacStreamInfo(96000, 8),
 			channels:   8,
@@ -148,30 +143,6 @@ func TestValidateFlacStreamInfo(t *testing.T) {
 				t.Fatalf("validateFlacStreamInfo accepted a bad block, want error containing %q", tc.wantErr)
 			case tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr):
 				t.Fatalf("error %q does not contain %q", err, tc.wantErr)
-			}
-		})
-	}
-}
-
-// TestIsDeferredFLACStreamInfo covers the shared predicate both the plain-path
-// accept site and the fragmented-path reject site branch on.
-func TestIsDeferredFLACStreamInfo(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name       string
-		streamInfo []byte
-		want       bool
-	}{
-		{"all-zero 34-byte placeholder", make([]byte, flacStreamInfoLen), true},
-		{"empty slice", nil, false},
-		{"wrong length all-zero", make([]byte, 20), false},
-		{"populated block", flacStreamInfo(44100, 1), false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := isDeferredFLACStreamInfo(tc.streamInfo); got != tc.want {
-				t.Errorf("isDeferredFLACStreamInfo = %v, want %v", got, tc.want)
 			}
 		})
 	}

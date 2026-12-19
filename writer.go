@@ -111,7 +111,7 @@ var samplingFrequencyTable = [...]int{
 // constructors validate them against it and refuse a mismatch. Three fields mean
 // something different on the fragmented path, noted on the fields themselves:
 // MediaLength is rejected there, Brand has a different default, and a FLAC
-// STREAMINFO cannot be deferred (a populated 34-byte block is required up front).
+// STREAMINFO cannot be deferred (the 34-byte block is required up front).
 type WriterConfig struct {
 	// Codec selects the audio codec. The zero value is CodecAACLC, so a config
 	// that sets only ASC keeps muxing AAC-LC. For CodecOpus set OpusPreSkip and
@@ -129,20 +129,17 @@ type WriterConfig struct {
 	// power-of-two hint in the sample entry, while the true rate rides in STREAMINFO
 	// and the media timescale.
 	//
-	// For FLAC, SampleRate must agree with the rate inside STREAMINFO when the block
-	// carries one: NewWriter and SetSTREAMINFO reject a STREAMINFO whose declared
-	// (nonzero) sample rate or channel count disagrees with this config, so an
-	// inconsistent dfLa cannot be written. On the non-fragmented Writer an all-zero
-	// placeholder block (used by the deferred-STREAMINFO path) declares no rate and is
-	// accepted; the finalized block supplied later must still agree. The value that
-	// matters on read is STREAMINFO's, which this package's Reader and a conforming
-	// decoder both take as authoritative (Xiph, Encapsulation of FLAC in ISOBMFF).
+	// For FLAC, SampleRate must agree with the rate inside STREAMINFO: the
+	// constructors and SetSTREAMINFO reject a block whose sample rate or channel count
+	// disagrees with this config, an all-zero block included, so an inconsistent dfLa
+	// cannot be written. The value that matters on read is STREAMINFO's, which this
+	// package's Reader and a conforming decoder both take as authoritative (Xiph,
+	// Encapsulation of FLAC in ISOBMFF).
 	SampleRate int
 
 	// Channels is the channel count. Required. AAC-LC and Opus accept 1 (mono) or
 	// 2 (stereo), and for AAC-LC it must match the channel configuration encoded in
-	// ASC. FLAC accepts 1..8; a FLAC config whose STREAMINFO declares a nonzero
-	// sample rate must agree with this count (see SetSTREAMINFO).
+	// ASC. FLAC accepts 1..8, and the count must match the one in STREAMINFO.
 	Channels int
 
 	// ASC is the MPEG-4 AudioSpecificConfig (two bytes for AAC-LC). Required for
@@ -171,8 +168,7 @@ type WriterConfig struct {
 	// Deferral is a non-fragmented Writer feature. The fragmented path writes the dfLa
 	// into the init segment up front (InitSegment) and has no Close or SetSTREAMINFO
 	// step, so its constructors (InitSegment, NewFragmentWriter, and
-	// FragmentWriter.Reset) require a populated 34-byte block here and reject both an
-	// empty slice and an all-zero placeholder.
+	// FragmentWriter.Reset) require the 34-byte block here and reject an empty slice.
 	STREAMINFO []byte
 
 	// EncoderDelay is the number of leading priming samples to trim with an edit
@@ -190,10 +186,10 @@ type WriterConfig struct {
 	// exactly, so trailing final-frame padding is also excluded. Zero presents
 	// every decoded sample after the priming. Writer.Close refuses a value that,
 	// after the EncoderDelay trim, ends past the media written, the codec's default
-	// delay included, with an error wrapping ErrOutOfRange. With NoEdit no edit list
-	// is written and the value is unused. A live fragmented stream has no
-	// known total length, so InitSegment and NewFragmentWriter reject any non-zero
-	// value rather than ignore it.
+	// delay included, with an error wrapping ErrOutOfRange. With NoEdit there is no
+	// edit list to carry the value, so the constructors reject the combination. A
+	// live fragmented stream has no known total length, so InitSegment and
+	// NewFragmentWriter reject any non-zero value rather than ignore it.
 	MediaLength int64
 
 	// Brand overrides the ftyp major brand. When set it must be exactly four bytes
@@ -420,7 +416,8 @@ func (w *Writer) WriteFrameDuration(au []byte, sampleDuration uint32) error {
 //
 // It copies the bytes, so a later mutation of streamInfo by the caller cannot
 // change the box. It returns an error if the writer is not FLAC, if streamInfo is
-// not exactly flacStreamInfoLen bytes, or if the writer is already closed
+// not exactly flacStreamInfoLen bytes or disagrees with the configured sample rate or
+// channel count (an all-zero block always does), or if the writer is already closed
 // (ErrClosed), the last so a block set after finalize cannot be silently ignored.
 func (w *Writer) SetSTREAMINFO(streamInfo []byte) error {
 	if w.writeErr != nil {
@@ -445,13 +442,13 @@ func (w *Writer) SetSTREAMINFO(streamInfo []byte) error {
 // Close finalizes the file: it patches the streamed mdat largesize, seeks past
 // the payload, and writes the moov metadata (mvhd, trak with tkhd, optional
 // edts/elst, and mdia down to the sample tables). It reports an error if no
-// frames were written, if the edit list would end past the media written (an
-// EncoderDelay longer than the media, the codec's default exempt, or an
-// EncoderDelay plus MediaLength beyond it; both wrap ErrOutOfRange), or if a write
-// fails. After a successful Close a second call returns ErrClosed. Only a Close
-// that fails on a transient Seek or Write can be retried (WriteFrame stays rejected
-// in between); a Close after a failed WriteFrame returns that latched error and
-// writes nothing.
+// frames were written, if a FLAC track has no STREAMINFO, if the edit list would
+// end past the media written (an EncoderDelay longer than the media, the codec's
+// default exempt, or an EncoderDelay plus MediaLength beyond it; both wrap
+// ErrOutOfRange), or if a write fails. After a successful Close a second call
+// returns ErrClosed. Only a Close that fails on a transient Seek or Write can be
+// retried (WriteFrame stays rejected in between); a Close after a failed
+// WriteFrame returns that latched error and writes nothing.
 func (w *Writer) Close() error {
 	if w.finalized {
 		return ErrClosed // already finalized; a second Close is a no-op error
@@ -486,10 +483,10 @@ func (w *Writer) Close() error {
 	}
 	// An explicit MediaLength is written as the segment_duration as is, so the edit
 	// that starts at the delay must end within the media. The default delay is not
-	// exempt here: the caller asked for MediaLength samples after it. NoEdit writes
-	// no edit list, so MediaLength is unused there. delay and MediaLength are both
-	// non-negative and below 2^63, so their uint64 sum cannot overflow.
-	if w.encoderDelay != NoEdit && w.mediaLength > 0 && uint64(delay)+uint64(w.mediaLength) > media {
+	// exempt here: the caller asked for MediaLength samples after it. delay and
+	// MediaLength are both non-negative and below 2^63, so their uint64 sum cannot
+	// overflow.
+	if w.mediaLength > 0 && uint64(delay)+uint64(w.mediaLength) > media {
 		return fmt.Errorf("go-m4a: Close: media length of %d samples after the %d-sample encoder delay exceeds the %d samples of media written: %w",
 			w.mediaLength, delay, media, ErrOutOfRange)
 	}
@@ -719,6 +716,11 @@ func validateConfig(cfg WriterConfig) error {
 	if cfg.EncoderDelay < NoEdit {
 		return fmt.Errorf("go-m4a: encoder delay %d is invalid, want >= %d", cfg.EncoderDelay, NoEdit)
 	}
+	if cfg.EncoderDelay == NoEdit && cfg.MediaLength != 0 {
+		// MediaLength lives only in the edit list, which NoEdit suppresses. Reject the
+		// pair rather than drop the length without notice.
+		return fmt.Errorf("go-m4a: MediaLength %d has no effect with NoEdit; leave it zero", cfg.MediaLength)
+	}
 	if cfg.Brand != "" && len(cfg.Brand) != 4 {
 		return fmt.Errorf("go-m4a: brand %q must be exactly 4 bytes", cfg.Brand)
 	}
@@ -840,43 +842,19 @@ func validateFLACConfig(cfg WriterConfig) error {
 	return nil
 }
 
-// isDeferredFLACStreamInfo reports whether streamInfo is the all-zero 34-byte
-// deferred-streaming placeholder, the block the non-fragmented path writes before
-// SetSTREAMINFO supplies the finalized bytes at Close. Both the plain-path accept
-// site (validateFlacStreamInfo) and the fragmented-path reject site
-// (validateFragmentConfig) branch on this exact condition, so it lives in one place
-// to keep the two opposite decisions from drifting.
-func isDeferredFLACStreamInfo(streamInfo []byte) bool {
-	if len(streamInfo) != flacStreamInfoLen {
-		return false
-	}
-	for _, b := range streamInfo {
-		if b != 0 {
-			return false
-		}
-	}
-	return true
-}
-
 // validateFlacStreamInfo cross-checks a FLAC STREAMINFO block against the sample
 // rate and channel count configured on the writer, so a caller cannot ship a dfLa
-// that disagrees with its sample entry and media timescale. It is a no-op for two
-// allowed cases: a block of any length other than the fixed flacStreamInfoLen
-// (length is validated at the call sites), and the all-zero placeholder the
-// deferred-streaming path writes before the finalized block arrives via
-// SetSTREAMINFO. Any other 34-byte block is cross-checked, INCLUDING one whose
-// sample rate is 0 but which carries other data: that is a malformed block rather
-// than the placeholder, and its rate of 0 fails the check against the required
-// positive config rate. A genuine rate or channel mismatch is rejected.
+// that disagrees with its sample entry and media timescale. It is a no-op for a block
+// of any length other than the fixed flacStreamInfoLen: length is validated at the
+// call sites, and an empty block is the deferred form. An all-zero block declares a
+// rate of 0, which never matches the required positive config rate, so it is rejected
+// like any other mismatch.
 //
 // Its messages are intentionally NOT "go-m4a:"-prefixed: both callers wrap them with
 // the package prefix (SetSTREAMINFO adds its own context too), so a new caller must
 // wrap as well to keep the package error convention.
 func validateFlacStreamInfo(streamInfo []byte, channels, sampleRate int) error {
 	if len(streamInfo) != flacStreamInfoLen {
-		return nil
-	}
-	if isDeferredFLACStreamInfo(streamInfo) {
 		return nil
 	}
 	if siRate := box.STREAMINFOSampleRate(streamInfo); int(siRate) != sampleRate {

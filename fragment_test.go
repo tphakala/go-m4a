@@ -723,25 +723,17 @@ func TestFragmentWriterErrors(t *testing.T) {
 	}
 }
 
-// TestFragmentRejectsDeferredFLACStreamInfo pins the #39 contract: the fragmented
-// path writes the dfLa up front and has no Close/SetSTREAMINFO step, so it must
-// reject an all-zero 34-byte placeholder (the deferred form the non-fragmented
-// Writer allows), not just an empty slice. Accepting the placeholder produced a
-// dfLa declaring rate 0 / 1 channel while the sample entry carried the configured
-// values, so the two disagreed.
-func TestFragmentRejectsDeferredFLACStreamInfo(t *testing.T) {
-	placeholder := make([]byte, flacStreamInfoLen) // all-zero deferred placeholder
-	cfg := WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: placeholder}
+// TestFragmentRejectsZeroFLACStreamInfo pins that the fragmented path rejects an
+// all-zero STREAMINFO, whose dfLa would declare rate 0 and 1 channel while the sample
+// entry carries the configured values.
+func TestFragmentRejectsZeroFLACStreamInfo(t *testing.T) {
+	cfg := WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: make([]byte, flacStreamInfoLen)}
 
-	if _, err := InitSegment(cfg); err == nil {
-		t.Error("InitSegment accepted an all-zero placeholder STREAMINFO on the fragmented path")
-	} else if !strings.Contains(err.Error(), "placeholder") {
-		t.Errorf("error %q does not name the placeholder problem", err)
+	if _, err := InitSegment(cfg); err == nil || !strings.Contains(err.Error(), "0 Hz disagrees") {
+		t.Errorf("InitSegment with an all-zero STREAMINFO = %v, want a sample-rate mismatch", err)
 	}
-	if _, err := NewFragmentWriter(cfg); err == nil {
-		t.Error("NewFragmentWriter accepted an all-zero placeholder STREAMINFO on the fragmented path")
-	} else if !strings.Contains(err.Error(), "placeholder") {
-		t.Errorf("error %q does not name the placeholder problem", err)
+	if _, err := NewFragmentWriter(cfg); err == nil || !strings.Contains(err.Error(), "0 Hz disagrees") {
+		t.Errorf("NewFragmentWriter with an all-zero STREAMINFO = %v, want a sample-rate mismatch", err)
 	}
 
 	// A populated block is accepted and rides verbatim into the init segment's dfLa,

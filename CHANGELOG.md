@@ -12,7 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `Writer.Close` returns an error wrapping `ErrOutOfRange` when the edit list would end past the media written, instead of writing an edit list that runs past the end of the track: when `WriterConfig.EncoderDelay` exceeds the media (the codec's default delay is exempt, so a clip shorter than its priming can still be written), or when `EncoderDelay` plus `WriterConfig.MediaLength` does. With `NoEdit` no edit list is written and `MediaLength` is not checked.
+- `Writer.Close` returns an error wrapping `ErrOutOfRange` when the edit list would end past the media written, instead of writing an edit list that runs past the end of the track: when `WriterConfig.EncoderDelay` exceeds the media (the codec's default delay is exempt, so a clip shorter than its priming can still be written), or when `EncoderDelay` plus `WriterConfig.MediaLength` does.
+- `NewWriter` rejects a `WriterConfig` that sets `MediaLength` together with `EncoderDelay: NoEdit`. The length was ignored, because it is stored only in the edit list that `NoEdit` omits.
+- `NewWriter` and `Writer.SetSTREAMINFO` reject an all-zero FLAC STREAMINFO. It was accepted as a placeholder, and a file closed without replacing it could not be decoded. To supply the block later, leave `WriterConfig.STREAMINFO` empty.
 - `ErrOutOfRange` now also covers these `Writer.Close` refusals, and its message is now "go-m4a: out of range".
 - `aacm4a.EncodeInterleaved` and `flacm4a.EncodeInterleaved` return an error for empty PCM and write nothing. Before, `aacm4a` wrote a file of one priming frame that presents nothing, and `flacm4a` failed at `Close` after writing the file header.
 - The bridges now build against go-flac v1.5.0 and go-opus v1.5.0, and `github.com/tphakala/simd` moves to v1.19.0. Encoded output is unchanged.
