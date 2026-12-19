@@ -23,8 +23,8 @@ type Info struct {
 	SampleRate int
 
 	// Channels is the channel count the file declares, normally 1 (mono) or 2
-	// (stereo). FLAC and surround Opus have more; for Opus it is the dOps count unless
-	// that is 0. NewReader does not cap it, and a malformed file can declare up to
+	// (stereo). FLAC and surround Opus have more; for Opus it is normally the
+	// dOps count. NewReader does not cap it, and a malformed file can declare up to
 	// 65535 whatever the codec, so check it before sizing anything by it.
 	Channels int
 
