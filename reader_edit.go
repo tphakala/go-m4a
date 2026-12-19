@@ -127,8 +127,8 @@ func fallbackDelay(tr *track) uint64 {
 }
 
 // fallbackStart is fallbackDelay in media ticks, rounded up so that SeekTime(0),
-// which rounds down, does not land inside the priming (exact while each access unit
-// before it lasts a whole number of samples). The product is below 2^48.
+// which rounds down, does not land inside the priming unless the file rounded the
+// durations of the units before it to whole ticks. The product is below 2^48.
 func fallbackStart(tr *track) uint64 {
 	return (fallbackDelay(tr)*uint64(tr.mdhdTS) + opusTimescale - 1) / opusTimescale
 }

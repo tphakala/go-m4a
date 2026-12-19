@@ -25,8 +25,10 @@ import (
 // selects the same sample as decoding from the start and dropping EncoderDelay
 // plus d's worth of samples (exactly so when the media timescale equals the sample
 // rate; otherwise tick-to-sample rounding can make the two differ, and an Opus
-// pre-skip is rounded up to a whole media tick). d is rounded to the nearest media
-// tick (halves up), so a time derived from a tick through a float or a truncated
+// pre-skip is rounded up to a whole media tick). A seek to 0 can still land inside
+// the pre-skip when the file rounded the durations of the units before it to whole
+// ticks; EncoderDelay is the exact count. d is rounded to the nearest media tick
+// (halves up), so a time derived from a tick through a float or a truncated
 // nanosecond count still lands on that tick's unit.
 //
 // skip counts samples at Info().SampleRate. It equals the offset in media ticks
@@ -34,15 +36,15 @@ import (
 // this package writes; otherwise it is rescaled and rounded down. A unit with a
 // zero duration is never returned.
 //
-// The valid range is [0, Info().Duration): the window the edit list presents,
-// the same one Info().Duration reports, so trailing padding is excluded. A d
-// outside it, including the last half tick before the end, returns an error
-// wrapping ErrOutOfRange with the cursor unchanged. A track with no sample
-// timing, or whose edit list does not reduce to one presented window (more than
-// one non-empty edit, a trailing empty edit, a non-unit media rate, no non-empty
-// edit, a media_time below -1), returns an error wrapping ErrUnsupported for any
-// d >= 0, also with the cursor unchanged; a negative d is always ErrOutOfRange. On any error the
-// results are 0, 0.
+// The valid range is [0, Info().Duration): the window the edit list presents, the
+// same one Info().Duration reports, so trailing padding is excluded when the edit
+// list excludes it. A d outside it, including the last half tick before the end,
+// returns an error wrapping ErrOutOfRange with the cursor unchanged. A track with
+// no sample timing, or whose edit list does not reduce to one presented window
+// (more than one non-empty edit, a trailing empty edit, a non-unit media rate, no
+// non-empty edit, a media_time below -1), returns an error wrapping ErrUnsupported
+// for any d >= 0, also with the cursor unchanged; a negative d is always
+// ErrOutOfRange. On any error the results are 0, 0.
 //
 // The result depends only on d and the file, never on the cursor, so SeekTime may
 // be repeated and may be called after the end of the stream. As for SeekSample,

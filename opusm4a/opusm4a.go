@@ -166,7 +166,8 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 // padding: for sample-accurate output, skip Info.EncoderDelay leading samples per
 // channel, then keep Info.PresentedSamples per channel and discard the rest. The
 // recipe does not hold for a file whose edit list m4a.Reader.SeekTime rejects with
-// m4a.ErrUnsupported (several non-empty edits, for one), see m4a.Info.
+// m4a.ErrUnsupported (several non-empty edits, for one), or one that declares no
+// media timescale or length, see m4a.Info.
 //
 // The decode is bounded at m4a.DefaultMaxDecodedBytes: a stream that decodes to
 // more stops with an error wrapping m4a.ErrDecodeLimit instead of growing the

@@ -230,8 +230,8 @@ so when the media timescale equals the sample rate, which holds for every file
 this package writes; see the trim recipe below). Leading empty edits are skipped: their length is
 `Info().StartOffset` and is not part of this time axis. `d` rounds to the nearest
 media tick. The valid range is `[0, Info().Duration)`, the window the edit list
-presents, so trailing padding is excluded; a time within half a media tick of
-`Duration` rounds to the end and is refused. A time outside it wraps
+presents, so trailing padding is excluded when the edit list excludes it; a time
+within half a media tick of `Duration` rounds to the end and is refused. A time outside it wraps
 `m4a.ErrOutOfRange` and leaves the cursor unchanged, so a player that wants to
 clamp can match it. A track with no sample timing, or an edit list that does not
 reduce to one presented window (several non-empty edits, a trailing empty edit, a
@@ -272,8 +272,11 @@ the rest. Without an edit list that is the media length less `EncoderDelay` (so
 the Opus pre-skip is excluded), and for a fragmented stream it runs to the end of
 the fragments, less the priming. The recipe does not apply when `SeekTime`
 reports `ErrUnsupported` for the edit list itself (several non-empty edits, or
-another shape listed above): `PresentedSamples` and `Duration` then count the
-summed presented edits, and skipping and keeping does not reproduce the splice.
+another shape listed above): `Duration` is then the sum of the presented edits,
+`PresentedSamples` is that sum taken from the start of the first one and cut at
+the end of the media, and skipping and keeping does not reproduce the splice. Nor
+does it apply to a file that declares no media timescale or no media length,
+where `PresentedSamples` is 0.
 
 To read a window from the middle of a long file without decoding what comes
 before it, use `NewSeekableDecoder`. It returns an `*aacm4a.Decoder` that streams
@@ -334,7 +337,7 @@ pcmOut, info, err = flacm4a.DecodeInterleaved(r)
 As with `aacm4a`, `opusm4a.DecodeInterleaved` returns every decoded sample,
 including the Opus pre-skip priming and the trailing padding, so trim
 `info.EncoderDelay` leading samples then keep `info.PresentedSamples` per channel for
-sample-accurate output, with the same multi-edit exception as above. `flacm4a` needs no trimming (FLAC has no priming).
+sample-accurate output, with the same exceptions as above. `flacm4a` needs no trimming (FLAC has no priming).
 
 Both `DecodeInterleaved` calls stop at `m4a.DefaultMaxDecodedBytes`. For a file
 the caller did not produce, or one longer than that ceiling, decode it a frame at
