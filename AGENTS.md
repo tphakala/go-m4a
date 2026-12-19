@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Orientation for coding agents and automated reviewers working on this repository. README.md is the user-facing reference (usage examples, codec coverage, decode limits); CONTRIBUTING.md has the contribution rules. This file is the map for changing and reviewing the code.
+Orientation for coding agents and automated reviewers working on this repository. README.md is the short introduction, and doc/ has the user documentation (usage, seeking, fragmented output, edit lists, codec coverage and limits); CONTRIBUTING.md has the contribution rules. This file is the map for changing and reviewing the code.
 
 ## What this is
 
@@ -28,7 +28,7 @@ Non-goals: video or multiple audio tracks, other codecs, writing metadata tags, 
 
 ### API stability
 
-The public API is not stable before v1.0.0. Exported types, functions, struct fields and error types may change in any v0.x release when a cleaner design calls for it, and such a change ships as a minor version bump with a note in the release. Prefer the better API over compatibility: do not add deprecated aliases, adapters, compatibility shims or wrapper functions to keep an old signature working, and do not bend a design to avoid a breaking change. A changed signature still needs every caller in this repo updated, plus the README, godoc and a `CHANGELOG.md` entry under Unreleased.
+The public API is not stable before v1.0.0. Exported types, functions, struct fields and error types may change in any v0.x release when a cleaner design calls for it, and such a change ships as a minor version bump with a note in the release. Prefer the better API over compatibility: do not add deprecated aliases, adapters, compatibility shims or wrapper functions to keep an old signature working, and do not bend a design to avoid a breaking change. A changed signature still needs every caller in this repo updated, plus the README and doc/ where they show it, godoc and a `CHANGELOG.md` entry under Unreleased.
 
 The design rules below are not part of this: they are the library's contract and hold across every release.
 
@@ -80,10 +80,11 @@ internal/testutil/    Test-only helpers shared by the root, bridge and integrity
 
 aacm4a/ opusm4a/ flacm4a/   Codec bridges (one file each plus tests; aacm4a also has decoder.go)
 rules/                gocritic ruleguard matchers; rules/rulestest runs the probe test
+doc/                  User documentation, linked from README.md; detail goes here, the README stays short
 testdata/interop/     ffmpeg and afconvert produced .m4a/.mp4 files for reader interop tests
 ```
 
-The writer and reader dispatch on `Codec`, so all three codecs share the `ftyp | mdat | moov` plumbing, sample tables and edit list; only the sample entry and its codec-specific box (`esds`, `dOps`, `dfLa`) differ. Adding a codec touches the `Codec` enum, writer validation and sample entry, the reader's sample-entry parse and `validateCodec`, `internal/box` marshal and parse, a bridge package, the integrity corpus and baseline, the README and the CHANGELOG.
+The writer and reader dispatch on `Codec`, so all three codecs share the `ftyp | mdat | moov` plumbing, sample tables and edit list; only the sample entry and its codec-specific box (`esds`, `dOps`, `dfLa`) differ. Adding a codec touches the `Codec` enum, writer validation and sample entry, the reader's sample-entry parse and `validateCodec`, `internal/box` marshal and parse, a bridge package, the integrity corpus and baseline, `doc/formats.md`, the README and the CHANGELOG.
 
 ## Testing approach
 
@@ -135,7 +136,7 @@ Run `task check` before pushing. CI additionally runs the 386 test job, the `-ta
 
 ## Review guidance
 
-For CodeRabbit, Copilot and human reviewers. Rate findings on what a caller of the library would see.
+Rate findings on what a caller of the library would see.
 
 Flag these, they are real defects here:
 
