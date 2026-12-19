@@ -26,7 +26,11 @@ var (
 	// object type that is not AAC, or a movie fragment whose base offset is neither
 	// default-base-is-moof nor an explicit base_data_offset. Both plain and
 	// fragmented (CMAF) input are read; an init segment on its own, carrying an
-	// mvex but no media fragments, is unsupported because it holds no samples.
+	// mvex but no media fragments, is unsupported because it holds no samples. So are
+	// compact sample sizes (an stz2 box).
+	//
+	// Reader.SeekTime returns it for a track with no sample timing and for an edit
+	// list that does not reduce to one presented window.
 	//
 	// The codec bridges return it for the narrower scope they accept, which is a
 	// subset of the reader's: a track whose codec is not the one that bridge

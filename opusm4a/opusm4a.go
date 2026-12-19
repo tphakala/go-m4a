@@ -13,6 +13,8 @@
 // Encoding is mono or stereo. Decoding follows the channel mapping family in the
 // file's dOps box: family 0 (mono and stereo), and families 1 (surround) and 255
 // (discrete channels) up to 8 channels. See DecodeInterleaved for the channel order.
+// The output gain in the dOps box is not applied, so a file with a nonzero gain
+// decodes at the wrong level.
 package opusm4a
 
 import (
