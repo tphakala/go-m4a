@@ -77,8 +77,9 @@ const (
 // interrupted. Three consequences:
 //
 //   - A crafted file can make a seek cost as much as decoding everything before
-//     the target, up to about 0.7 ms per access unit on the i7. Info().FrameCount
-//     bounds that work; the file size does not, since access units can share bytes.
+//     the target, up to a little over 1 ms per access unit on the i7.
+//     Info().FrameCount bounds that work; the file size does not, since access
+//     units can share bytes.
 //   - A source backed by a network fetches every byte before the target.
 //   - Reading windows that overlap by seeking back for each one starts over every
 //     time. Keep the overlap from the previous window instead.
