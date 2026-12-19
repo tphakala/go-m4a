@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 )
 
 // seekTargets returns the sample indices worth seeking to in r: the first,
@@ -151,25 +150,28 @@ func TestSeekSampleEmptyChunks(t *testing.T) {
 	assertSeekMatchesSequential(t, r, frames)
 }
 
-// TestSeekSampleStepsInLinearTime steps through a chunk of a million units. A
-// step that walked the chunk from its first unit would make this quadratic, and
-// a small file could then hold up a seek for minutes. It takes well under a
-// second; the limit only has to stop the quadratic walk.
-func TestSeekSampleStepsInLinearTime(t *testing.T) {
-	const (
-		n     = 1 << 20
-		limit = 10 * time.Second
-	)
-	r := readerFromWriter(t, WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k}, synthFrames(1))
-	r.sizes, r.sampleCount, r.samplesPerChunk = make([]uint32, n), n, []int64{n}
-	start := time.Now()
-	for i := range n {
-		if err := r.SeekSample(i); err != nil {
-			t.Fatalf("SeekSample(%d): %v", i, err)
+// TestSeekSampleStepsWithoutWalking steps to each unit and seeks to it once more,
+// as aacm4a does when it passes over a unit and when it reads one. Neither may go
+// through the chunk from its first unit: stepping would then be quadratic, and a
+// small file could hold up a seek for minutes. The sizes before the cursor are
+// cleared along the way, so a seek that adds them up ends at the wrong offset.
+func TestSeekSampleStepsWithoutWalking(t *testing.T) {
+	frames := synthFrames(9)
+	r := readerFromWriter(t, WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k}, frames)
+	want := r.curOffset
+	for i, f := range frames {
+		for _, what := range []string{"step to", "seek again to"} {
+			if err := r.SeekSample(i); err != nil {
+				t.Fatalf("%s unit %d: %v", what, i, err)
+			}
+			if r.curOffset != want {
+				t.Fatalf("%s unit %d: offset %d, want %d", what, i, r.curOffset, want)
+			}
+			if i > 0 {
+				r.sizes[i-1] = 0
+			}
 		}
-		if i%4096 == 0 && time.Since(start) > limit {
-			t.Fatalf("%d of %d steps took over %v", i, n, limit)
-		}
+		want += int64(len(f))
 	}
 }
 
