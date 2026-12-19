@@ -205,6 +205,10 @@ func TestFLACStreamInfoValidation(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "sample rate") {
 			t.Errorf("SetSTREAMINFO(all zero) error = %v, want a sample-rate mismatch", err)
 		}
+		// The rejected block must not be stored, or Close would write it to the dfLa box.
+		if err := w.Close(); err == nil || !strings.Contains(err.Error(), "has no STREAMINFO") {
+			t.Errorf("Close after a rejected block = %v, want a missing-STREAMINFO error", err)
+		}
 	})
 
 	t.Run("SetSTREAMINFO accepts a matching block", func(t *testing.T) {
