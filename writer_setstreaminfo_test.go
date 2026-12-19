@@ -110,7 +110,8 @@ func TestFLACStreamInfoCopiesBytes(t *testing.T) {
 }
 
 // TestFLACCloseWithoutStreamInfo confirms Close fails clearly when a deferred FLAC
-// track never got SetSTREAMINFO, rather than writing a malformed dfLa.
+// track never got SetSTREAMINFO, rather than writing a malformed dfLa, and that the
+// writer stays open so the block can still be supplied.
 func TestFLACCloseWithoutStreamInfo(t *testing.T) {
 	t.Parallel()
 	ws := &testutil.WriteSeeker{}
@@ -121,6 +122,19 @@ func TestFLACCloseWithoutStreamInfo(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "STREAMINFO") {
 		t.Errorf("Close error = %q, want it to name STREAMINFO", err)
+	}
+
+	// The error tells the caller to set the block, so doing that must work and keep
+	// the frame already written.
+	si := flacStreamInfo(44100, 1)
+	if err := w.SetSTREAMINFO(si); err != nil {
+		t.Fatalf("SetSTREAMINFO after a refused Close: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close after SetSTREAMINFO: %v", err)
+	}
+	if got := mustReader(t, ws.Bytes()).Info(); got.FrameCount != 1 || !bytes.Equal(got.CodecConfig, si) {
+		t.Errorf("FrameCount = %d, CodecConfig = %x, want 1 frame and STREAMINFO %x", got.FrameCount, got.CodecConfig, si)
 	}
 }
 

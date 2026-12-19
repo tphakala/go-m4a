@@ -62,6 +62,24 @@ func TestValidateFLACConfig(t *testing.T) {
 			cfg:     WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: flacStreamInfo(44100, 2)},
 			wantErr: "channel count",
 		},
+		{
+			name:    "STREAMINFO bit depth left unset",
+			cfg:     WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: flacStreamInfoDepth(1)},
+			wantErr: "go-m4a: FLAC STREAMINFO bit depth 1 is below",
+		},
+		{
+			name:    "STREAMINFO bit depth one below the FLAC minimum",
+			cfg:     WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: flacStreamInfoDepth(3)},
+			wantErr: "bit depth 3 is below",
+		},
+		{
+			name: "STREAMINFO bit depth at the FLAC minimum",
+			cfg:  WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: flacStreamInfoDepth(4)},
+		},
+		{
+			name: "STREAMINFO bit depth at the FLAC maximum",
+			cfg:  WriterConfig{Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: flacStreamInfoDepth(32)},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

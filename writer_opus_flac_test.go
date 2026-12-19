@@ -81,13 +81,11 @@ func TestWriteReadFLAC(t *testing.T) {
 	for i := range streamInfo {
 		streamInfo[i] = byte(0x10 + i)
 	}
-	// The reader now recovers a FLAC track's rate from STREAMINFO (bytes 10-12), so
-	// encode the real 44100/1 there. The remaining filler stays distinctive, which is
+	// The writer checks the format fields of STREAMINFO (bytes 10-13) and the reader
+	// takes the rate from them, so encode the real 44100/1 there. The remaining filler stays distinctive, which is
 	// what the CodecConfig round-trip check below verifies.
 	rate, channels := 44100, 1
-	streamInfo[10] = byte(rate >> 12)
-	streamInfo[11] = byte(rate >> 4)
-	streamInfo[12] = byte(rate<<4) | byte((channels-1)<<1)
+	copy(streamInfo[10:14], flacStreamInfo(rate, channels)[10:14])
 
 	var buf testutil.WriteSeeker
 	w, err := NewWriter(&buf, WriterConfig{
@@ -122,7 +120,7 @@ func TestWriteReadFLAC(t *testing.T) {
 	if info.FrameCount != len(frames) {
 		t.Errorf("FrameCount = %d, want %d", info.FrameCount, len(frames))
 	}
-	// FLAC has no encoder priming, so the edit list media_time is 0.
+	// FLAC has no encoder priming, so there is nothing to trim.
 	if info.EncoderDelay != 0 {
 		t.Errorf("EncoderDelay = %d, want 0", info.EncoderDelay)
 	}

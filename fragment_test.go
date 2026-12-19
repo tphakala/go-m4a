@@ -247,8 +247,8 @@ func TestInitSegmentEditListVariants(t *testing.T) {
 // TestInitSegmentNoEditListWithoutPriming covers the codec that has no priming to
 // trim. An entry with media_time 0 and segment_duration 0 is a null edit, which a
 // player reading segment_duration literally can take as "present nothing", so a
-// zero trim must produce no edit list at all rather than a degenerate one. flacm4a
-// suppresses it the same way on the non-fragmented path.
+// zero trim must produce no edit list at all rather than a degenerate one.
+// TestWriterEditListOnlyWhenNeeded is the counterpart for the plain writer.
 func TestInitSegmentNoEditListWithoutPriming(t *testing.T) {
 	streamInfo := flacStreamInfo(44100, 1)
 	tests := []struct {
@@ -579,9 +579,7 @@ func TestAppendSegmentVariableDurations(t *testing.T) {
 // codec-specific sample entry the non-fragmented writer emits, including the FLAC
 // samplesize taken from STREAMINFO.
 func TestFragmentCodecSampleEntries(t *testing.T) {
-	streamInfo := flacStreamInfo(44100, 1)
-	streamInfo[12] |= 0x01 // bits-per-sample minus 1 = 23: a 24-bit stream
-	streamInfo[13] = 0x70
+	streamInfo := flacStreamInfoDepth(24)
 	tests := []struct {
 		name  string
 		cfg   WriterConfig

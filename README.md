@@ -46,7 +46,7 @@ and its codec-specific box differ.
   byte-identical to ffmpeg's, ffmpeg reads the container, and an encode/decode
   round-trip through go-opus preserves the signal.
 - **FLAC** (`fLaC` + `dfLa`): each MP4 sample is one native FLAC frame, with the
-  34-byte STREAMINFO in `dfLa`; no edit list (FLAC has no priming). Handles 1 to 8
+  34-byte STREAMINFO in `dfLa`; no edit list by default (FLAC has no priming). Handles 1 to 8
   channels and sample rates up to 1048575 Hz (the 20-bit STREAMINFO maximum). Reads
   ffmpeg-produced files and round-trips bit-exact (lossless) through go-flac.
 
@@ -174,7 +174,8 @@ once at `Close`. The edit list trims `WriterConfig.EncoderDelay` priming samples
 the edit list, which also rules out setting `MediaLength`. `Close` refuses, with
 an error wrapping `m4a.ErrOutOfRange`, a delay longer than the media written
 unless it is the codec's default, and a `MediaLength` that ends past the media
-once the delay is skipped.
+once the delay is skipped. A refused `Close` leaves the writer open, so you can write
+more frames or supply a missing FLAC STREAMINFO and call it again.
 
 Read an `.m4a` back into access units:
 
@@ -430,7 +431,8 @@ go-m4a writes an `elst` edit list whose `media_time` skips the priming and whose
 padding, so a compliant player presents exactly the original audio. The reader
 surfaces the edit list as `Info.EncoderDelay`, `Info.PresentedSamples`,
 `Info.Duration` and `Info.StartOffset`. FLAC is lossless and has no priming, so no
-edit list is written.
+edit list is written for it unless `EncoderDelay` or
+`MediaLength` trims something.
 
 The reader resolves a foreign edit list once into one presented window. Leading
 empty edits become `StartOffset` rather than part of `Duration`. A segment
@@ -440,10 +442,7 @@ the media is clipped to the media end.
 
 The fragmented writer trims the priming the same way, with `segment_duration` 0,
 the open-ended form used by fragmented-MP4 packagers for a stream whose length is
-not yet known (`MediaLength` has no meaning there and is rejected). A codec with no
-priming gets no edit list on the fragmented path, so FLAC never carries one there.
-The non-fragmented `Writer` still writes one unless the caller passes `NoEdit`,
-which is what `flacm4a` does.
+not yet known (`MediaLength` has no meaning there and is rejected).
 
 This was verified rather than assumed. `TestFragmentedEditListTrimsPriming` writes
 the same access units with and without the edit list and decodes both with ffmpeg,

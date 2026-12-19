@@ -418,6 +418,49 @@ func TestCloseWithoutFrames(t *testing.T) {
 	if err := w.Close(); err == nil {
 		t.Fatal("Close with no frames succeeded, want error")
 	}
+
+	// A refused Close has written nothing, so the writer is still usable.
+	if err := w.WriteFrame([]byte{1, 2, 3}); err != nil {
+		t.Fatalf("WriteFrame after a refused Close: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Errorf("Close after writing a frame: %v", err)
+	}
+}
+
+// TestWriterEditListOnlyWhenNeeded pins when the plain writer emits an edit list:
+// only when it would present something other than the whole media. FLAC has no
+// priming, so at its defaults it gets none, as on the fragmented path.
+func TestWriterEditListOnlyWhenNeeded(t *testing.T) {
+	flac := func(delay int, mediaLength int64) WriterConfig {
+		return WriterConfig{
+			Codec: CodecFLAC, SampleRate: 44100, Channels: 1, STREAMINFO: flacStreamInfo(44100, 1),
+			EncoderDelay: delay, MediaLength: mediaLength,
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		cfg       WriterConfig
+		wantEdit  bool
+		presented int64
+	}{
+		{"FLAC at its defaults", flac(0, 0), false, 4096},
+		{"FLAC with NoEdit", flac(NoEdit, 0), false, 4096},
+		{"FLAC with a media length equal to the media", flac(0, 4096), false, 4096},
+		{"FLAC with a shorter media length", flac(0, 4000), true, 4000},
+		{"FLAC with an explicit delay", flac(128, 0), true, 3968},
+		{"AAC-LC at its defaults", WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k}, true, 3072},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := writeTimed(t, tc.cfg, []uint32{4096})
+			if got := hasEdts(t, data); got != tc.wantEdit {
+				t.Errorf("edit list present = %v, want %v", got, tc.wantEdit)
+			}
+			if got := mustReader(t, data).Info().PresentedSamples; got != tc.presented {
+				t.Errorf("PresentedSamples = %d, want %d", got, tc.presented)
+			}
+		})
+	}
 }
 
 func TestStereo44kReparse(t *testing.T) {
