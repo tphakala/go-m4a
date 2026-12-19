@@ -22,9 +22,10 @@ type Info struct {
 	// the ASC does not carry an explicit rate, the mp4a AudioSampleEntry.
 	SampleRate int
 
-	// Channels is the channel count, normally 1 (mono) or 2 (stereo). It can be more:
-	// FLAC has up to 8, and for Opus it is the count the dOps box declares, up to 255,
-	// of which opusm4a decodes up to 8.
+	// Channels is the channel count the file declares, normally 1 (mono) or 2
+	// (stereo). FLAC and surround Opus have more; for Opus it is the dOps count unless
+	// that is 0. NewReader does not cap it, and a malformed file can declare up to
+	// 65535 whatever the codec, so check it before sizing anything by it.
 	Channels int
 
 	// Codec identifies the audio codec of the selected track: CodecAACLC,
