@@ -171,13 +171,14 @@ err = w.Close() // patches the mdat size and writes moov
 `NewWriter` needs an `io.WriteSeeker` because the streamed `mdat` size is patched
 once at `Close`. The edit list trims `WriterConfig.EncoderDelay` priming samples
 (default 1024, go-aac's measured value); set `EncoderDelay: m4a.NoEdit` to omit
-the edit list.
+the edit list. `Close` refuses a delay longer than the media written, unless it
+is the codec's default.
 
 Read an `.m4a` back into access units:
 
 ```go
 r, err := m4a.NewReader(f) // io.ReadSeeker
-info := r.Info()           // SampleRate, Channels, ASC, FrameCount, EncoderDelay, Duration, StartOffset
+info := r.Info()           // SampleRate, Channels, ASC, FrameCount, EncoderDelay, PresentedSamples, Duration, StartOffset
 for {
     au, err := r.ReadFrame()
     if err == io.EOF { break }
@@ -266,14 +267,13 @@ sample, including both the leading priming and the trailing final-frame padding.
 For sample-accurate output, skip `info.EncoderDelay` leading samples per channel
 (a sample count at `info.SampleRate`; an edit-list value is clamped to the media
 length and rescaled, rounding down, when the media timescale differs from the
-sample rate), then keep only `info.Duration`-worth of samples (`Duration * SampleRate` per
-channel) and discard the rest. Without an edit list `Duration` is the media
-length less `EncoderDelay` (so the Opus pre-skip is excluded), and for a
-fragmented stream it runs to the end of the fragments, less the priming. The
-recipe does not apply when `SeekTime` reports `ErrUnsupported` for the edit list
-itself (several non-empty edits, or another shape listed above): `Duration` is
-then the summed presented edits, and skipping and keeping does not reproduce
-the splice.
+sample rate), then keep `info.PresentedSamples` samples per channel and discard
+the rest. Without an edit list that is the media length less `EncoderDelay` (so
+the Opus pre-skip is excluded), and for a fragmented stream it runs to the end of
+the fragments, less the priming. The recipe does not apply when `SeekTime`
+reports `ErrUnsupported` for the edit list itself (several non-empty edits, or
+another shape listed above): `PresentedSamples` and `Duration` then count the
+summed presented edits, and skipping and keeping does not reproduce the splice.
 
 To read a window from the middle of a long file without decoding what comes
 before it, use `NewSeekableDecoder`. It returns an `*aacm4a.Decoder` that streams
@@ -297,8 +297,7 @@ After `SeekSample(i)` the next byte is byte `i*1024*channels*2` of what
 time `t`, that is sample `EncoderDelay + round(t * SampleRate)` of that output for
 every file this package writes. The output is still not edit-list aware at the
 tail: it runs to the end of the decoded track, trailing padding included, so keep
-`presented - round(t * SampleRate)` samples per channel, where `presented` is
-`info.Duration` at `SampleRate` rounded up (`Duration` is a floor). Seeks are
+`info.PresentedSamples - round(t * SampleRate)` samples per channel. Seeks are
 lazy: the pre-roll is decoded by the next `Read`, so a decode error in it appears
 there, and a successful seek clears a latched decode error.
 
@@ -334,7 +333,7 @@ pcmOut, info, err = flacm4a.DecodeInterleaved(r)
 
 As with `aacm4a`, `opusm4a.DecodeInterleaved` returns every decoded sample,
 including the Opus pre-skip priming and the trailing padding, so trim
-`info.EncoderDelay` leading samples then keep `info.Duration`-worth for
+`info.EncoderDelay` leading samples then keep `info.PresentedSamples` per channel for
 sample-accurate output, with the same multi-edit exception as above. `flacm4a` needs no trimming (FLAC has no priming).
 
 Both `DecodeInterleaved` calls stop at `m4a.DefaultMaxDecodedBytes`. For a file
@@ -421,9 +420,9 @@ frame: AAC-LC primes 1024 samples (go-aac), Opus 312 at 48 kHz (`dOps` pre-skip)
 go-m4a writes an `elst` edit list whose `media_time` skips the priming and whose
 `segment_duration` (set from `WriterConfig.MediaLength`) excludes the trailing
 padding, so a compliant player presents exactly the original audio. The reader
-surfaces the edit list as `Info.EncoderDelay`, `Info.Duration` and
-`Info.StartOffset`. FLAC is lossless and has no priming, so no edit list is
-written.
+surfaces the edit list as `Info.EncoderDelay`, `Info.PresentedSamples`,
+`Info.Duration` and `Info.StartOffset`. FLAC is lossless and has no priming, so no
+edit list is written.
 
 The reader resolves a foreign edit list once into one presented window. Leading
 empty edits become `StartOffset` rather than part of `Duration`. A segment

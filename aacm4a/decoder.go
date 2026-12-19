@@ -55,9 +55,8 @@ const (
 // SampleRate)) when the file's sample durations are all 1024 at a media
 // timescale equal to the sample rate, which holds for every file this package
 // writes. The output then runs to the end of the decoded track, trailing padding
-// included: the caller keeps presented - round(t*SampleRate) samples per
-// channel, where presented is Info().Duration at SampleRate rounded up (Duration
-// is a floor).
+// included: the caller keeps Info().PresentedSamples - round(t*SampleRate) samples
+// per channel.
 //
 // Noise substitution caveat: AAC perceptual noise substitution (PNS) draws its
 // noise from a generator that runs across the whole stream, and a seek cannot

@@ -204,13 +204,6 @@ func newSeekable(tb testing.TB, data []byte) (*Decoder, m4a.Info) {
 	return d, info
 }
 
-// presentedSamples is Info.Duration at the sample rate rounded up. Duration is a
-// floor in nanoseconds, so a truncating product loses the last sample on many
-// 44.1 kHz lengths.
-func presentedSamples(info m4a.Info) int64 {
-	return (int64(info.Duration)*int64(info.SampleRate) + int64(time.Second) - 1) / int64(time.Second)
-}
-
 // sampleTime converts a sample count at rate to a Duration. The truncation stays
 // far below the half-tick rounding Reader.SeekTime applies, so it resolves back
 // to n.

@@ -188,6 +188,17 @@ func FuzzReader(f *testing.F) {
 		if info.Duration < 0 || info.StartOffset < 0 || info.EncoderDelay < 0 {
 			t.Errorf("negative Duration %v, StartOffset %v or EncoderDelay %d", info.Duration, info.StartOffset, info.EncoderDelay)
 		}
+		// Skip-and-keep stays inside the samples the timing table declares, and an
+		// empty window keeps nothing.
+		if info.PresentedSamples != 0 {
+			sum := sumTicks(r.timeRuns) // 0 leaves only the mdhd duration, not kept by the Reader
+			declared := ticksToSamples(sum, r.timescale, info.SampleRate)
+			if end := info.EncoderDelay + info.PresentedSamples; info.PresentedSamples < 0 || end < 0 ||
+				(sum > 0 && uint64(end) > declared) || (info.Duration == 0 && r.timescale <= 5e8) {
+				t.Errorf("EncoderDelay %d + PresentedSamples %d with %d samples declared, Duration %v",
+					info.EncoderDelay, info.PresentedSamples, declared, info.Duration)
+			}
+		}
 		if _, _, zerr := r.SeekTime(0); !errors.Is(zerr, ErrUnsupported) && r.timescale <= 5e8 && info.Duration < math.MaxInt64 {
 			if _, _, derr := r.SeekTime(info.Duration); !errors.Is(derr, ErrOutOfRange) {
 				t.Errorf("SeekTime(Duration %v) error = %v, want ErrOutOfRange", info.Duration, derr)

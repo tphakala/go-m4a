@@ -382,7 +382,7 @@ func runCase(t *testing.T, c corpusCase) roundTrip {
 		rt.rec.PCMMD5 = hex.EncodeToString(sum[:])
 	}
 
-	checkStructure(t, c, f, info)
+	checkStructure(t, c, f, &info)
 	// mdhd declares how much media the track holds, and the decode is what the
 	// frames actually hold, so the two must agree: an mdhd that overstates or
 	// understates the media, or a demux that reads too few or too many frames,
@@ -411,7 +411,7 @@ func runCase(t *testing.T, c corpusCase) roundTrip {
 // checkStructure asserts the invariants of this writer's output, independent of
 // the baseline. Some are policy rather than format rules (equal movie and media
 // timescales, no edit list on FLAC), so it does not apply to other muxers' files.
-func checkStructure(t *testing.T, c corpusCase, f facts, info m4a.Info) {
+func checkStructure(t *testing.T, c corpusCase, f facts, info *m4a.Info) {
 	t.Helper()
 	if len(f.topLevel) == 0 || f.topLevel[0] != "ftyp" {
 		t.Errorf("top-level boxes %v: ftyp must come first", f.topLevel)
@@ -440,6 +440,9 @@ func checkStructure(t *testing.T, c corpusCase, f facts, info m4a.Info) {
 	}
 	if start != info.EncoderDelay {
 		t.Errorf("edit media_time %d != Info.EncoderDelay %d", start, info.EncoderDelay)
+	}
+	if info.PresentedSamples != int64(c.samples) {
+		t.Errorf("Info.PresentedSamples %d, want the %d-sample source", info.PresentedSamples, c.samples)
 	}
 	if int64(f.mediaDuration) < start+length {
 		t.Errorf("media duration %d cannot cover the edit [%d, +%d)", f.mediaDuration, start, length)

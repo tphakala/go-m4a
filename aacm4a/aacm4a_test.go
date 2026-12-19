@@ -104,8 +104,8 @@ func TestRoundTripGapless(t *testing.T) {
 			body := decoded.Bytes()[trim:]
 
 			decCh0 := testutil.ChannelS16(body, tc.cfg.Channels, 0)
-			if len(decCh0) < tc.samplesPerChannel {
-				t.Fatalf("decoded channel 0 has %d samples, need %d", len(decCh0), tc.samplesPerChannel)
+			if info.PresentedSamples != int64(tc.samplesPerChannel) || len(decCh0) < tc.samplesPerChannel {
+				t.Fatalf("PresentedSamples = %d of %d decoded, want the %d source samples", info.PresentedSamples, len(decCh0), tc.samplesPerChannel)
 			}
 			// Correlate over exactly the source length: NormXCorr bounds b by len(b),
 			// so extra decoded tail samples would add terms at positive lags.

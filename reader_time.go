@@ -23,10 +23,12 @@ import (
 // edits (whose length is Info().StartOffset and is not part of the time axis). A
 // seek to 0 selects the first sample a gapless player presents and SeekTime(d)
 // selects the same sample as decoding from the start and dropping EncoderDelay
-// plus d's worth of samples (exactly so when the media timescale equals the
-// sample rate; otherwise tick-to-sample rounding can make the two differ). d is rounded to the nearest media tick (halves up),
-// so a time derived from a tick through a float or a truncated nanosecond count
-// still lands on that tick's unit.
+// plus d's worth of samples (exactly so when the media timescale equals the sample
+// rate; otherwise tick-to-sample rounding can make the two differ, and a window
+// that starts at the Opus pre-skip starts at the first media tick at or after it,
+// never before). d is rounded to the nearest media tick (halves up), so a time
+// derived from a tick through a float or a truncated nanosecond count still lands
+// on that tick's unit.
 //
 // skip counts samples at Info().SampleRate. It equals the offset in media ticks
 // whenever the media timescale equals the sample rate, which holds for every file
@@ -79,11 +81,15 @@ func (rd *Reader) SeekTime(d time.Duration) (sample int, skip int64, err error) 
 }
 
 // ticksToSamples converts ticks at a media timescale to decoded samples at rate,
-// rounding down in integer arithmetic, and saturates at MaxUint64. It returns
-// ticks unchanged when the timescale or rate is unusable (zero or negative) or the
-// two are equal, which holds for every file this package writes.
+// rounding down in integer arithmetic, and saturates at MaxUint64. Like
+// ticksToDuration it returns 0 for a zero timescale. It returns ticks unchanged
+// when the rate is unusable (zero or negative) or the two are equal, which holds
+// for every file this package writes.
 func ticksToSamples(ticks uint64, timescale uint32, rate int) uint64 {
-	if timescale == 0 || rate <= 0 || uint64(rate) == uint64(timescale) {
+	if timescale == 0 {
+		return 0
+	}
+	if rate <= 0 || uint64(rate) == uint64(timescale) {
 		return ticks
 	}
 	hi, lo := bits.Mul64(ticks, uint64(rate))

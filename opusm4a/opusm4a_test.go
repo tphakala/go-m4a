@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"testing"
-	"time"
 
 	m4a "github.com/tphakala/go-m4a"
 	"github.com/tphakala/go-m4a/internal/testutil"
@@ -137,9 +136,8 @@ func TestOpusRoundTripInputRates(t *testing.T) {
 			// The presented duration is the source length. In the 48 kHz timescale that
 			// is samplesPerCh*48000/rate ticks; samplesPerCh is rate/2, so it is 24000
 			// ticks (0.5 s) at every accepted rate.
-			wantDur := time.Duration(samplesPerCh) * time.Second / time.Duration(rate)
-			if diff := info.Duration - wantDur; diff < -time.Millisecond || diff > time.Millisecond {
-				t.Errorf("Duration = %v, want ~%v (source length presented)", info.Duration, wantDur)
+			if info.PresentedSamples != 24000 {
+				t.Errorf("PresentedSamples = %d, want 24000 (source length presented)", info.PresentedSamples)
 			}
 
 			// Energy parity: trim the 48 kHz pre-skip, then compare RMS. A tone's
