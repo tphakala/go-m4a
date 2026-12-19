@@ -487,10 +487,9 @@ func (w *Writer) Close() error {
 	// An explicit MediaLength is written as the segment_duration as is, so the edit
 	// that starts at the delay must end within the media. The default delay is not
 	// exempt here: the caller asked for MediaLength samples after it. NoEdit writes
-	// no edit list, so MediaLength is unused there. Subtracting keeps the comparison
-	// free of overflow for any MediaLength.
-	if w.encoderDelay != NoEdit && w.mediaLength > 0 &&
-		(uint64(delay) > media || uint64(w.mediaLength) > media-uint64(delay)) {
+	// no edit list, so MediaLength is unused there. delay and MediaLength are both
+	// non-negative and below 2^63, so their uint64 sum cannot overflow.
+	if w.encoderDelay != NoEdit && w.mediaLength > 0 && uint64(delay)+uint64(w.mediaLength) > media {
 		return fmt.Errorf("go-m4a: Close: media length of %d samples after the %d-sample encoder delay exceeds the %d samples of media written: %w",
 			w.mediaLength, delay, media, ErrOutOfRange)
 	}

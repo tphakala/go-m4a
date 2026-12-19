@@ -604,20 +604,17 @@ func TestFragmentCodecSampleEntries(t *testing.T) {
 			if !bytes.Contains(init, []byte(tc.child)) {
 				t.Errorf("init segment lacks the %s codec box", tc.child)
 			}
+			tree := walkBoxes(t, init)
 			if tc.cfg.Codec == CodecFLAC {
-				// samplesize sits 22 bytes past the fLaC FourCC: reserved[6],
-				// data_reference_index, reserved[2] and channelcount come first.
-				i := bytes.Index(init, []byte("fLaC"))
-				if i < 0 {
-					t.Fatal("init segment has no fLaC sample entry")
-				}
-				if got := binary.BigEndian.Uint16(init[i+22:]); got != 24 {
+				// samplesize is at body offset 18: reserved[6], data_reference_index,
+				// reserved[2] and channelcount come first.
+				entry := mustBox(t, tree, "moov/trak/mdia/minf/stbl/stsd/fLaC")
+				if got := binary.BigEndian.Uint16(entry[18:]); got != 24 {
 					t.Errorf("fLaC samplesize = %d, want 24 (the STREAMINFO bits per sample)", got)
 				}
 			}
 
 			// A codec whose frames vary in length declares no trex default duration.
-			tree := walkBoxes(t, init)
 			trex := mustBox(t, tree, "moov/mvex/trex")
 			gotDefault := binary.BigEndian.Uint32(trex[12:])
 			wantDefault := uint32(0)
