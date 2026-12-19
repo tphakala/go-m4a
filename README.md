@@ -65,8 +65,8 @@ an adversarial concern.
 return an error wrapping `m4a.ErrDecodeLimit`; see that constant for how the
 value was chosen. `DecodeInterleavedLimit` takes the ceiling as an argument (zero
 or less for none), and `DecodeStream` hands each frame's PCM to a callback
-without accumulating at all, so it decodes a stream of any length in the memory of
-a single frame plus the decoder state. What those decodes reserve up front is bounded
+without accumulating any audio: it holds a single frame, the decoder state and the
+file's sample tables (a few bytes per frame). What those decodes reserve up front is bounded
 separately, by what the container corroborates, by a fixed ceiling and by the
 limit itself, so a file that declares an implausible length cannot make the
 decoder allocate for the claim before decoding anything.
