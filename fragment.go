@@ -67,13 +67,13 @@ const (
 // because a live stream has no known total length, so a non-zero value is rejected
 // rather than silently ignored. A FLAC STREAMINFO cannot be deferred: the dfLa box
 // goes into this init segment up front and there is no Close or SetSTREAMINFO step
-// to fill it later, so a populated 34-byte block is required and both an empty slice
-// and an all-zero placeholder are rejected. Brand still overrides the ftyp major
-// brand, but the fragmented default is "cmfc" rather than "M4A ", so overriding it
-// moves the CMAF declaration out of the major-brand position (it stays in the
-// compatible-brand list, which is fixed); reusing a config written for the
-// non-fragmented writer is the likely way to do that by accident. Brand never
-// applies to the styp of a media segment, whose brands are fixed by the format.
+// to fill it later, so the 34-byte block is required and an empty slice is
+// rejected. Brand still overrides the ftyp major brand, but the fragmented default
+// is "cmfc" rather than "M4A ", so overriding it moves the CMAF declaration out of
+// the major-brand position (it stays in the compatible-brand list, which is fixed);
+// reusing a config written for the non-fragmented writer is the likely way to do
+// that by accident. Brand never applies to the styp of a media segment, whose
+// brands are fixed by the format.
 //
 // The encoder priming is trimmed with an edit list, as in the non-fragmented
 // writer: EncoderDelay zero selects the codec's default priming, a positive value
@@ -401,26 +401,19 @@ func (f *FragmentWriter) discardPending() {
 }
 
 // validateFragmentConfig applies the shared WriterConfig validation, then rejects
-// what cannot mean anything for a fragmented stream: a deferred FLAC STREAMINFO
-// (empty or the all-zero placeholder) and a nonzero MediaLength.
+// what cannot mean anything for a fragmented stream: a deferred (empty) FLAC
+// STREAMINFO and a nonzero MediaLength.
 func validateFragmentConfig(cfg WriterConfig) error {
 	if err := validateConfig(cfg); err != nil {
 		return err
 	}
 	if cfg.Codec == CodecFLAC {
-		// The non-fragmented Writer accepts a deferred STREAMINFO, empty or an all-zero
-		// 34-byte placeholder, and lets the encoder supply the finalized block at Close
-		// via SetSTREAMINFO. The fragmented path cannot: it writes the dfLa box into the
-		// init segment up front, and there is no Close nor a SetSTREAMINFO equivalent, so
-		// the full block must be present now. Reject both deferred forms here rather than
-		// emit a dfLa that disagrees with the audio sample entry (a zero-length block, or
-		// a placeholder declaring rate 0 / 1 channel while the sample entry carries the
-		// configured rate and channel count).
+		// The non-fragmented Writer accepts an empty STREAMINFO and lets the encoder
+		// supply the block before Close with SetSTREAMINFO. The fragmented path writes
+		// the dfLa box into the init segment up front and has no Close or SetSTREAMINFO
+		// equivalent, so the block must be present now.
 		if len(cfg.STREAMINFO) != flacStreamInfoLen {
 			return fmt.Errorf("go-m4a: FLAC STREAMINFO is %d bytes, want %d (fragmented output cannot defer STREAMINFO)", len(cfg.STREAMINFO), flacStreamInfoLen)
-		}
-		if isDeferredFLACStreamInfo(cfg.STREAMINFO) {
-			return fmt.Errorf("go-m4a: FLAC STREAMINFO is an all-zero deferred placeholder; fragmented output cannot defer STREAMINFO and needs the finalized %d-byte block up front", flacStreamInfoLen)
 		}
 	}
 	if cfg.MediaLength != 0 {

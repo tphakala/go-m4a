@@ -173,7 +173,7 @@ func TestFLACSetStreamInfoRejects(t *testing.T) {
 // TestFLACStreamInfoValidation pins the #37 cross-check: a STREAMINFO whose declared
 // sample rate or channel count disagrees with the writer config is rejected at both
 // entry points (SetSTREAMINFO and the initial WriterConfig.STREAMINFO), an all-zero
-// placeholder still passes, and a matching block (including multichannel) is accepted.
+// block included, and a matching block (including multichannel) is accepted.
 func TestFLACStreamInfoValidation(t *testing.T) {
 	t.Parallel()
 
@@ -197,27 +197,13 @@ func TestFLACStreamInfoValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("SetSTREAMINFO accepts an all-zero placeholder", func(t *testing.T) {
-		t.Parallel()
-		ws := &testutil.WriteSeeker{}
-		w := newDeferredFLACWriter(t, ws)
-		// A rate-0 block carries no rate to check, so it passes: this is what the
-		// streaming path writes before the finalized block arrives.
-		if err := w.SetSTREAMINFO(make([]byte, flacStreamInfoLen)); err != nil {
-			t.Errorf("SetSTREAMINFO(placeholder) = %v, want nil", err)
-		}
-	})
-
-	t.Run("SetSTREAMINFO rejects a non-placeholder zero-rate block", func(t *testing.T) {
+	t.Run("SetSTREAMINFO rejects an all-zero block", func(t *testing.T) {
 		t.Parallel()
 		ws := &testutil.WriteSeeker{}
 		w := newDeferredFLACWriter(t, ws) // configured 44100 Hz / 1 ch
-		// Only the all-zero block is the accepted placeholder. A block whose sample
-		// rate is 0 but which carries other data (here the channel field) is malformed
-		// and must not bypass the cross-check on its zero rate.
-		err := w.SetSTREAMINFO(flacStreamInfo(0, 2))
+		err := w.SetSTREAMINFO(make([]byte, flacStreamInfoLen))
 		if err == nil || !strings.Contains(err.Error(), "sample rate") {
-			t.Errorf("SetSTREAMINFO(rate 0, 2 ch) error = %v, want a sample-rate mismatch", err)
+			t.Errorf("SetSTREAMINFO(all zero) error = %v, want a sample-rate mismatch", err)
 		}
 	})
 

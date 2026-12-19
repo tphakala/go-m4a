@@ -171,9 +171,10 @@ err = w.Close() // patches the mdat size and writes moov
 `NewWriter` needs an `io.WriteSeeker` because the streamed `mdat` size is patched
 once at `Close`. The edit list trims `WriterConfig.EncoderDelay` priming samples
 (default 1024, go-aac's measured value); set `EncoderDelay: m4a.NoEdit` to omit
-the edit list. `Close` refuses, with an error wrapping `m4a.ErrOutOfRange`, a
-delay longer than the media written unless it is the codec's default, and a
-`MediaLength` that ends past the media once the delay is skipped.
+the edit list, which also rules out setting `MediaLength`. `Close` refuses, with
+an error wrapping `m4a.ErrOutOfRange`, a delay longer than the media written
+unless it is the codec's default, and a `MediaLength` that ends past the media
+once the delay is skipped.
 
 Read an `.m4a` back into access units:
 
