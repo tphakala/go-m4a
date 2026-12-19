@@ -223,11 +223,11 @@ func DecodeInterleavedLimit(r io.ReadSeeker, maxBytes int) ([]byte, m4a.Info, er
 }
 
 // DecodeStream opens a FLAC .mp4 and decodes it one access unit at a time, handing
-// each frame's interleaved little-endian PCM to fn. It accumulates nothing, so it
-// decodes a stream of any length in memory proportional to a single frame, which
-// is what makes it the shape to reach for with input the caller did not produce.
-// There is no encode counterpart yet: EncodeInterleaved takes the whole PCM
-// buffer at once.
+// each frame's interleaved little-endian PCM to fn. It accumulates no audio: it
+// holds a single frame, the decoder state and the sample tables of the m4a.Reader (a
+// few bytes per frame), which is what makes it the shape to reach for with input the
+// caller did not produce. There is no encode counterpart yet: EncodeInterleaved takes
+// the whole PCM buffer at once.
 //
 // The slice handed to fn aliases a buffer the decoder reuses across frames and is
 // valid only until fn returns; fn copies whatever it needs to keep. An error from
