@@ -16,10 +16,10 @@ package m4a
 // 65535-sample block in a handful of bytes, and a two-byte Opus packet with
 // zero-length DTX frames decodes to 120 ms. FLAC amplifies by four to five
 // orders of magnitude, so a crafted file of tens of kilobytes decodes to
-// something on the order of a gigabyte; Opus is less exposed at three to four
-// orders, because a packet decodes to at most 5760 samples per channel and each
-// one costs a sample-table entry as well, but the loop shape is identical and
-// the bound is worth having in both. Nor is this only an adversarial concern:
+// something on the order of a gigabyte. Opus is in the same range: a packet
+// decodes to at most 5760 samples for each of up to 8 channels, which is 15000:1
+// for a two-byte packet with its own sample-size entry and 92000:1 for one-byte
+// packets that share a constant size. Nor is this only an adversarial concern:
 // sixty seconds of ordinary digital silence encodes to about 14 kB of FLAC and
 // decodes back to 11.5 MB, a ratio of 831:1, so a quiet field recording lands in
 // the same place as a crafted one.

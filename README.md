@@ -44,7 +44,8 @@ and its codec-specific box differ.
   fixed at 48 kHz, and the encoder bridge accepts source audio at 8, 12, 16, 24, or
   48 kHz (the true source rate is recorded in `dOps`). The emitted `dOps` is
   byte-identical to ffmpeg's, ffmpeg reads the container, and an encode/decode
-  round-trip through go-opus preserves the signal.
+  round-trip through go-opus preserves the signal. `opusm4a` also decodes surround
+  files (channel mapping families 1 and 255) of up to 8 channels.
 - **FLAC** (`fLaC` + `dfLa`): each MP4 sample is one native FLAC frame, with the
   34-byte STREAMINFO in `dfLa`; no edit list by default (FLAC has no priming). Handles 1 to 8
   channels and sample rates up to 1048575 Hz (the 20-bit STREAMINFO maximum). Reads
@@ -82,8 +83,9 @@ a byte slice or a socket, and it reuses its buffers, so a steady-state segment
 allocates nothing. It is codec-generic like the rest of the writer. See
 [Fragmented output for HLS](#fragmented-output-for-hls).
 
-Scope: a single audio track. Channel counts are per codec: **AAC-LC** and **Opus**
-are mono or stereo, **FLAC** is 1 to 8 channels. The sample rate is also per codec,
+Scope: a single audio track. Channel counts are per codec: **AAC-LC** is mono or
+stereo, **Opus** is written mono or stereo and decoded up to 8 channels, **FLAC** is
+1 to 8 channels. The sample rate is also per codec,
 because each one constrains it differently: **AAC-LC** takes the eleven MPEG-4
 sampling-frequency table rates that the 16-bit sample-entry field can hold (7350,
 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000 Hz; 88.2 and
@@ -107,10 +109,12 @@ container reader reports an HE-AAC track as AAC-LC (it identifies the MPEG-4 Aud
 family, not the AAC profile), and the `aacm4a` decoder is what rejects it,
 surfacing `pcm.ErrUnsupportedSBR` for HE-AAC and `pcm.ErrUnsupportedPS` for
 HE-AACv2 (both still matching `errors.Is(err, pcm.ErrUnsupported)`) so a caller can
-route the stream to an external decoder. Surround is partly covered now (FLAC up to 8
-channels); more-than-stereo **Opus** is the one tracked codec extension still open
-([#5](https://github.com/tphakala/go-m4a/issues/5)), blocked upstream on a go-opus
-multistream API.
+route the stream to an external decoder. Surround is covered for **FLAC** up to 8
+channels both ways and for **Opus** up to 8 channels on decode; writing
+more-than-stereo Opus is still open
+([#5](https://github.com/tphakala/go-m4a/issues/5)). Opus mapping families 2 and 3
+(ambisonics) return `ErrUnsupported` from `opusm4a`, while the core reader still
+demuxes them.
 
 ## Audio quality
 
@@ -320,7 +324,8 @@ of at least 0.96. A stream with no PNS band is bit-exact after a seek.
 ### opusm4a and flacm4a: the go-opus and go-flac bridges
 
 The same one-call shape wraps Opus (interleaved S16 at 8, 12, 16, 24, or 48 kHz,
-mono or stereo) and FLAC (interleaved 16- or 24-bit, 1 to 8 channels):
+mono or stereo, with up to 8 channels on decode) and FLAC (interleaved 16- or
+24-bit, 1 to 8 channels):
 
 ```go
 import (
@@ -344,6 +349,20 @@ As with `aacm4a`, `opusm4a.DecodeInterleaved` returns every decoded sample,
 including the Opus pre-skip priming and the trailing padding, so trim
 `info.EncoderDelay` leading samples then keep `info.PresentedSamples` per channel for
 sample-accurate output, with the same exceptions as above. `flacm4a` needs no trimming (FLAC has no priming).
+
+`opusm4a` returns channels in the order the file's mapping table gives. For mapping
+family 1 (surround) that is Vorbis order, which at 3 channels and at 5 or more is not
+the WAV order `flacm4a` returns:
+
+- 3: L C R
+- 4: FL FR RL RR
+- 5: FL FC FR RL RR
+- 6: FL FC FR RL RR LFE
+- 7: FL FC FR SL SR RC LFE
+- 8: FL FC FR SL SR RL RR LFE
+
+Family 255 gives its channels no speaker meaning. The family is byte 10 of
+`info.CodecConfig`.
 
 Both `DecodeInterleaved` calls stop at `m4a.DefaultMaxDecodedBytes`. For a file
 the caller did not produce, or one longer than that ceiling, decode it a frame at

@@ -161,11 +161,26 @@ func FuzzParseDops(f *testing.F) {
 	f.Add([]byte{0, 2, 0, 0, 0, 0, 0xBB, 0x80, 0, 0, 0}) // version 0, 2ch, 48000 Hz
 	f.Add([]byte{1, 2, 0, 0, 0, 0, 0xBB, 0x80, 0, 0, 0}) // unsupported version
 	f.Add([]byte{0, 1, 0, 0})                            // shorter than the 11-byte minimum
+	// Family 1, 6 channels, 4 streams of which 2 coupled, as ffmpeg writes 5.1; then
+	// the same body with the last mapping entry missing.
+	surround := []byte{0, 6, 1, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 1, 4, 2, 0, 4, 1, 2, 3, 5}
+	f.Add(surround)
+	f.Add(surround[:len(surround)-1])
 
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		defer noPanic(t, payload)
-		if _, _, _, err := ParseDops(payload); err != nil {
+		d, err := ParseDops(payload)
+		if err != nil {
 			mustParseSentinel(t, err)
+			return
+		}
+		_, _, mapping, err := d.ChannelMapping()
+		if err != nil {
+			mustParseSentinel(t, err)
+			return
+		}
+		if len(mapping) != int(d.Channels) {
+			t.Fatalf("dOps: %d mapping entries for %d channels", len(mapping), d.Channels)
 		}
 	})
 }

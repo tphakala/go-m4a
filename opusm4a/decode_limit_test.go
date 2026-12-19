@@ -160,7 +160,7 @@ func TestPCMReservation(t *testing.T) {
 		{"no channels", 50, 0, 0, 0},
 		{"negative frame count", -1, 2, 0, 0},
 		{"absurd frame count clamps to the ceiling", math.MaxInt, 2, 0, reservation.MaxPCMReservation},
-		{"absurd channel count clamps to stereo", oneSecond, math.MaxInt, 0, 48000 * 2 * 2},
+		{"absurd channel count clamps to 8", oneSecond, math.MaxInt, 0, 48000 * 8 * 2},
 		{"limit below the estimate", oneSecond, 2, 4096, 4096},
 		{"limit above the estimate is not a floor", oneSecond, 2, math.MaxInt, 48000 * 2 * 2},
 		{"limit and ceiling together", math.MaxInt, 2, 1 << 20, 1 << 20},

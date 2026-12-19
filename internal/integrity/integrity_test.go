@@ -520,12 +520,12 @@ func checkDeclaredFormat(t *testing.T, c corpusCase, f *facts, info *m4a.Info, r
 		t.Errorf("mvhd and tkhd durations %d and %d, want the presented length %d", f.movieDuration, f.trackDuration, want)
 	}
 	if c.codec == codecOpus {
-		_, preSkip, _, err := box.ParseDops(info.CodecConfig)
+		dops, err := box.ParseDops(info.CodecConfig)
 		if err != nil {
 			t.Fatalf("dOps: %v", err)
 		}
-		if int64(preSkip) != f.editMediaTime {
-			t.Errorf("dOps PreSkip %d != edit media_time %d", preSkip, f.editMediaTime)
+		if int64(dops.PreSkip) != f.editMediaTime {
+			t.Errorf("dOps PreSkip %d != edit media_time %d", dops.PreSkip, f.editMediaTime)
 		}
 	}
 }

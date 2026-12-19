@@ -19,7 +19,7 @@ var opusFlacFixtures = []struct {
 	channels   int
 	frameCount int
 	encDelay   int64 // elst media_time: Opus pre-skip 312; FLAC has none
-	cfgLen     int   // expected CodecConfig length: dOps body 11, STREAMINFO 34
+	cfgLen     int   // expected CodecConfig length: dOps body 11 plus any mapping table, STREAMINFO 34
 	duration   time.Duration
 
 	// ffprobeExtra is what ffprobe's stream duration counts beyond Duration. With
@@ -30,6 +30,7 @@ var opusFlacFixtures = []struct {
 	{"opus_mono48k.mp4", CodecOpus, 48000, 1, 51, 312, 11, time.Second, 0},
 	{"opus_stereo48k.mp4", CodecOpus, 48000, 2, 51, 312, 11, time.Second, 0},
 	{"opus_noedit_mono48k.mp4", CodecOpus, 48000, 1, 31, 312, 11, 600 * time.Millisecond, 6500 * time.Microsecond},
+	{"opus_surround51_48k.mp4", CodecOpus, 48000, 6, 16, 312, 19, 300 * time.Millisecond, 0},
 	{"flac_mono44k.mp4", CodecFLAC, 44100, 1, 10, 0, 34, time.Second, 0},
 	{"flac_stereo48k.mp4", CodecFLAC, 48000, 2, 11, 0, 34, time.Second, 0},
 }

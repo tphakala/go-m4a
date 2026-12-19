@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `Info.PresentedSamples`: the number of decoded samples per channel to keep after skipping `Info.EncoderDelay`. Use it to trim decoded audio instead of rescaling `Info.Duration`, which loses a sample on many lengths when the product is truncated.
+- `opusm4a` decodes Opus with channel mapping family 1 (surround) or 255 (discrete channels), up to 8 channels, in the file's mapping order. Files of more than two channels returned `ErrUnsupported` before, so check `Info.Channels` if the code assumes stereo.
 
 ### Changed
 
@@ -20,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `ErrOutOfRange` now also covers these `Writer.Close` refusals, and its message is now "go-m4a: out of range".
 - `aacm4a.EncodeInterleaved` and `flacm4a.EncodeInterleaved` return an error for empty PCM and write nothing. Before, `aacm4a` wrote a file of one priming frame that presents nothing, and `flacm4a` failed at `Close` after writing the file header.
 - The bridges now build against go-flac v1.5.0 and go-opus v1.5.0, and `github.com/tphakala/simd` moves to v1.19.0. Encoded output is unchanged.
+- `opusm4a` returns `ErrUnsupported` for Opus mapping families 2, 3 and the reserved ones at 1 and 2 channels as well. They were decoded as plain mono or stereo, which was right only for a one-channel file holding a single mono stream.
 
 ### Fixed
 
@@ -28,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Info.EncoderDelay` reported raw ticks for an edit list in a file with no media timescale (an `mdhd` timescale of 0, or no `mdhd`). It now reads 0, as `Info.Duration` already did.
 - A FLAC track's `fLaC` sample entry declared a `samplesize` of 16 at every bit depth. It now carries the bits per sample from STREAMINFO, as the FLAC in ISOBMFF encapsulation requires and ffmpeg writes, in `Writer` output and in `InitSegment`. Output for 16-bit FLAC, AAC-LC and Opus is unchanged.
 - `opusm4a.EncodeInterleaved` with empty PCM wrote one packet and an edit list that presented 648 samples of silence. It now returns an error and writes nothing.
+- A one- or two-channel Opus file whose mapping family is not 0 was decoded as a single stream. A stereo file holding two mono streams came out as noise with no error. `opusm4a` now follows the file's mapping table.
 
 ## [0.9.0] - 2026-11-15
 

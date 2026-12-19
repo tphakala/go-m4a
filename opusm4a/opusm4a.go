@@ -9,6 +9,10 @@
 // over the two libraries: the core m4a package stays stdlib-only, and only this
 // subpackage imports go-opus, so a consumer that merely muxes or demuxes never
 // pulls the codec.
+//
+// Encoding is mono or stereo. Decoding follows the channel mapping family in the
+// file's dOps box: family 0 (mono and stereo), and families 1 (surround) and 255
+// (discrete channels) up to 8 channels. See DecodeInterleaved for the channel order.
 package opusm4a
 
 import (
@@ -21,6 +25,7 @@ import (
 	"github.com/tphakala/go-opus/opus"
 
 	m4a "github.com/tphakala/go-m4a"
+	"github.com/tphakala/go-m4a/internal/box"
 	"github.com/tphakala/go-m4a/internal/reservation"
 )
 
@@ -44,10 +49,20 @@ const frameSamplesPerChannel = opusRate / 50 // 960
 // rather than a hint.
 const maxSamplesPerChannel = 120 * opusRate / 1000 // 5760
 
-// maxOpusChannels is the channel count this bridge supports. openStream rejects
-// anything outside 1..2 before a decode starts, so pcmReservation's clamp to this
-// value is defence in depth rather than a reachable path.
-const maxOpusChannels = 2
+// maxOpusChannels is the most channels this bridge decodes. RFC 7845 section
+// 5.1.1.2 defines mapping family 1 for 1 to 8 channels. Family 255 allows up to 255,
+// but a mapping table can route one stream to every output, so without a cap a
+// two-byte packet would expand to 120 ms of 255 channels. newPacketDecoder rejects
+// more before a decode starts, so pcmReservation's clamp to this value is defence in
+// depth rather than a reachable path.
+const maxOpusChannels = 8
+
+// The channel mapping families (RFC 7845 section 5.1.1) this bridge decodes.
+const (
+	familyMonoStereo = 0   // one stream, mono or stereo, with no mapping table
+	familySurround   = 1   // Vorbis channel order
+	familyDiscrete   = 255 // channels with no defined speaker positions
+)
 
 // The reservation ceiling (reservation.MaxPCMReservation) and the trim policy
 // (reservation.ShouldTrim, reservation.MaxRetainedSlack) live in internal/
@@ -172,6 +187,27 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 // m4a.ErrUnsupported (several non-empty edits, for one), or one that declares no
 // media timescale or length, see m4a.Info.
 //
+// The PCM has Info.Channels interleaved channels, up to 8, in the order the file's
+// channel mapping table gives. For mapping family 1 that is Vorbis order (RFC 7845
+// section 5.1.1.2), which at 3 channels and at 5 or more is not the WAV order
+// flacm4a returns:
+//
+//	1  mono
+//	2  L R
+//	3  L C R
+//	4  FL FR RL RR
+//	5  FL FC FR RL RR
+//	6  FL FC FR RL RR LFE
+//	7  FL FC FR SL SR RC LFE
+//	8  FL FC FR SL SR RL RR LFE
+//
+// Family 255 gives its channels no speaker meaning. The family is byte 10 of
+// Info.CodecConfig.
+//
+// A file with another mapping family (2 and 3 are ambisonics) or more channels
+// returns an error wrapping m4a.ErrUnsupported, and one whose mapping table is
+// truncated or describes no valid layout returns an error wrapping m4a.ErrCorrupt.
+//
 // The decode is bounded at m4a.DefaultMaxDecodedBytes: a stream that decodes to
 // more stops with an error wrapping m4a.ErrDecodeLimit instead of growing the
 // buffer to fit. That bound is what makes this safe to point at a file the caller
@@ -242,11 +278,13 @@ func DecodeInterleavedLimit(r io.ReadSeeker, maxBytes int) ([]byte, m4a.Info, er
 
 // DecodeStream opens an Opus .mp4 and decodes it one packet at a time, handing
 // each packet's interleaved little-endian 16-bit PCM to fn. It accumulates
-// nothing, so it decodes a stream of any length in memory proportional to a single
-// packet, which is what makes it the shape to reach for with input the caller did
-// not produce. The PCM carries the same priming and padding DecodeInterleaved
-// returns, so the same Info.EncoderDelay and Info.PresentedSamples trimming described
-// there applies.
+// nothing, so a stream of any length decodes in the memory of a single packet plus
+// the decoder state, which is what makes it the shape to reach for with input the
+// caller did not produce. The state grows with the streams the file declares, not
+// with its length: about 0.1 MB for stereo, 0.3 MB for 5.1, and at most about 15 MB
+// for a file that declares 255 streams. The PCM has the same channel order, priming
+// and padding DecodeInterleaved returns, so the same Info.EncoderDelay and
+// Info.PresentedSamples trimming described there applies.
 //
 // The slice handed to fn aliases a buffer reused across packets and is valid only
 // until fn returns; fn copies whatever it needs to keep. An error from fn stops
@@ -266,7 +304,7 @@ func DecodeStream(r io.ReadSeeker, fn func(pcm []byte) error) (m4a.Info, error) 
 
 // openStream opens r as an Opus .mp4 and builds the decoder for its channel
 // layout. It is the shared prologue of the decode entry points.
-func openStream(r io.ReadSeeker) (*m4a.Reader, *opus.Decoder, m4a.Info, error) {
+func openStream(r io.ReadSeeker) (*m4a.Reader, packetDecoder, m4a.Info, error) {
 	rd, err := m4a.NewReader(r)
 	if err != nil {
 		return nil, nil, m4a.Info{}, err
@@ -275,17 +313,65 @@ func openStream(r io.ReadSeeker) (*m4a.Reader, *opus.Decoder, m4a.Info, error) {
 	if info.Codec != m4a.CodecOpus {
 		return nil, nil, info, fmt.Errorf("go-m4a/opusm4a: track codec is %v, not Opus: %w", info.Codec, m4a.ErrUnsupported)
 	}
-	if info.Channels < 1 || info.Channels > maxOpusChannels {
-		return nil, nil, info, fmt.Errorf("go-m4a/opusm4a: unsupported channel count %d: %w", info.Channels, m4a.ErrUnsupported)
-	}
-	dec, err := opus.NewDecoder(opusRate, info.Channels)
+	dec, err := newPacketDecoder(info.CodecConfig, info.Channels)
 	if err != nil {
-		// The rate is constant and the channel count was validated just above, so
-		// this is practically unreachable from container input; wrap ErrCorrupt
-		// anyway so every bridge decode error carries the demuxer's typed contract.
-		return nil, nil, info, fmt.Errorf("go-m4a/opusm4a: new decoder: %w: %w", err, m4a.ErrCorrupt)
+		return nil, nil, info, err
 	}
 	return rd, dec, info, nil
+}
+
+// packetDecoder is what *opus.Decoder and *opus.MultistreamDecoder have in common:
+// decode one packet into interleaved pcm and return the samples per channel.
+type packetDecoder interface {
+	Decode(pkt []byte, pcm []int16) (int, error)
+}
+
+// newPacketDecoder builds the decoder for a dOps body and the track's channel
+// count. The mapping family picks the decoder, never the channel count: a
+// two-channel file can hold two mono streams, whose packets the plain decoder does
+// not reject but misreads as noise.
+//
+// channels is Info.Channels rather than the dOps count, because the caller's PCM
+// stride is Info.Channels. The two agree except in a malformed file (a dOps count of
+// 0, or a second stsd box that overrides the first one's count). A family with a
+// mapping table then fails, because the decoder requires one entry per channel.
+func newPacketDecoder(dopsBody []byte, channels int) (packetDecoder, error) {
+	dops, err := box.ParseDops(dopsBody)
+	if err != nil {
+		// NewReader parsed the same bytes, so this is practically unreachable; it is
+		// typed anyway, like every other error here.
+		return nil, fmt.Errorf("go-m4a/opusm4a: %w: %w", err, m4a.ErrCorrupt)
+	}
+	switch dops.MappingFamily {
+	case familyMonoStereo:
+		if channels < 1 || channels > 2 {
+			return nil, fmt.Errorf("go-m4a/opusm4a: unsupported channel count %d, want 1 or 2 for mapping family 0: %w", channels, m4a.ErrUnsupported)
+		}
+		dec, err := opus.NewDecoder(opusRate, channels)
+		if err != nil {
+			// Practically unreachable: the rate is constant and the channel count was
+			// validated just above.
+			return nil, fmt.Errorf("go-m4a/opusm4a: new decoder: %w: %w", err, m4a.ErrCorrupt)
+		}
+		return dec, nil
+	case familySurround, familyDiscrete:
+		if channels > maxOpusChannels {
+			return nil, fmt.Errorf("go-m4a/opusm4a: unsupported channel count %d, want at most %d: %w", channels, maxOpusChannels, m4a.ErrUnsupported)
+		}
+		streams, coupled, mapping, err := dops.ChannelMapping()
+		if err != nil {
+			return nil, fmt.Errorf("go-m4a/opusm4a: %w: %w", err, m4a.ErrCorrupt)
+		}
+		// NewMultistreamDecoder validates the counts, the mapping length and every
+		// entry before it allocates, and all of those come from the file.
+		dec, err := opus.NewMultistreamDecoder(opusRate, channels, streams, coupled, mapping)
+		if err != nil {
+			return nil, fmt.Errorf("go-m4a/opusm4a: new multistream decoder: %w: %w", err, m4a.ErrCorrupt)
+		}
+		return dec, nil
+	default:
+		return nil, fmt.Errorf("go-m4a/opusm4a: unsupported channel mapping family %d: %w", dops.MappingFamily, m4a.ErrUnsupported)
+	}
 }
 
 // forEachPacket decodes every remaining access unit and hands the PCM to fn.
@@ -297,7 +383,7 @@ func openStream(r io.ReadSeeker) (*m4a.Reader, *opus.Decoder, m4a.Info, error) {
 // per new largest packet, a handful over a whole stream, rather than the one per
 // packet ReadFrame costs. The byte buffer replaces the two-bytes-at-a-time append
 // this loop used to grow from nil.
-func forEachPacket(rd *m4a.Reader, dec *opus.Decoder, channels int, fn func(pcm []byte) error) error {
+func forEachPacket(rd *m4a.Reader, dec packetDecoder, channels int, fn func(pcm []byte) error) error {
 	var au []byte
 	samples := make([]int16, maxSamplesPerChannel*channels)
 	pcm := make([]byte, len(samples)*2)
@@ -356,8 +442,9 @@ func forEachPacket(rd *m4a.Reader, dec *opus.Decoder, channels int, fn func(pcm 
 //
 // Overflow safety is by construction: frameCount is pinned to the ceiling before
 // it is multiplied and the running total is pinned again after, so the largest
-// product is the ceiling against 960, comfortably inside uint64, and the result is
-// under reservation.MaxPCMReservation before the int conversion, so it fits a 32-bit int too.
+// product is the ceiling against 960 samples of maxOpusChannels channels (about
+// 5.2e11), comfortably inside uint64, and the result is under
+// reservation.MaxPCMReservation before the int conversion, so it fits a 32-bit int too.
 func pcmReservation(frameCount, channels, limit int) int {
 	if frameCount <= 0 || channels <= 0 {
 		return 0
