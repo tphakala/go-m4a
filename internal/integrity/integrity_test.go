@@ -209,6 +209,7 @@ type facts struct {
 	sampleCount    uint32 // stsz sample_count: the number of access units
 	sttsDuration   uint64 // sum of the stts sample_count * sample_delta runs
 	sttsRuns       []box.SttsRun
+	entryRate      int // sample entry samplerate; Info.SampleRate does not come from it
 	entryChannels  int // sample entry channelcount, which the Reader overrides from the codec's own box
 	entryBitDepth  int // sample entry samplesize
 }
@@ -292,11 +293,12 @@ func inspect(t *testing.T, data []byte) facts {
 	}
 	// stsd body: version/flags, entry_count, then the one sample entry's box header.
 	entry := child(t, stbl, fourccStsd)[16:]
-	channels, _, _, err := box.ParseAudioSampleEntry(entry)
+	channels, rate, _, err := box.ParseAudioSampleEntry(entry)
 	if err != nil {
 		t.Fatalf("stsd: %v", err)
 	}
-	f.entryChannels, f.entryBitDepth = int(channels), int(binary.BigEndian.Uint16(entry[18:]))
+	f.entryRate, f.entryChannels = int(rate), int(channels)
+	f.entryBitDepth = int(binary.BigEndian.Uint16(entry[18:]))
 	return f
 }
 
@@ -345,9 +347,10 @@ func (f *facts) presentation() (start, length int64) {
 // encoder's framing and flush, so a codec dependency bump can move them
 // legitimately; regenerate and review the diff when it does.
 //
-// The format fields come from the file, not the corpus table. FLAC declares
-// BitDepth and SourceSamples in STREAMINFO; for a lossy file they are the sample
-// entry's samplesize and Info.PresentedSamples.
+// The format fields come from the file, not the corpus table, except that an Opus
+// rate is always 48000. FLAC declares BitDepth and SourceSamples in STREAMINFO; for
+// a lossy file they are the sample entry's samplesize and Info.PresentedSamples.
+// FLAC's samplesize is not checked: the writer puts 16 there at every depth.
 type record struct {
 	Codec            codecName `json:"codec"`
 	SampleRate       int       `json:"sample_rate"`
@@ -499,15 +502,17 @@ func checkStructure(t *testing.T, c corpusCase, f *facts, info *m4a.Info) {
 }
 
 // checkDeclaredFormat asserts that the format the file declares is the case's, and
-// that the headers which repeat a value agree with each other.
+// that the sample entry's rate and channel count, the mvhd and tkhd durations and
+// the dOps PreSkip, which repeat values held elsewhere, agree with it.
 func checkDeclaredFormat(t *testing.T, c corpusCase, f *facts, info *m4a.Info, rec *record) {
 	t.Helper()
 	if rec.SampleRate != c.sampleRate || rec.Channels != c.channels || rec.BitDepth != c.bitDepth || rec.SourceSamples != c.samples {
 		t.Errorf("file declares %d Hz, %d ch, %d-bit, %d samples, want %d Hz, %d ch, %d-bit, %d samples",
 			rec.SampleRate, rec.Channels, rec.BitDepth, rec.SourceSamples, c.sampleRate, c.channels, c.bitDepth, c.samples)
 	}
-	if f.entryChannels != c.channels {
-		t.Errorf("sample entry channelcount %d, want %d", f.entryChannels, c.channels)
+	// Every corpus rate fits the 16-bit samplerate; above that FLAC writes a reduced one.
+	if f.entryRate != c.sampleRate || f.entryChannels != c.channels {
+		t.Errorf("sample entry declares %d Hz, %d ch, want %d Hz, %d ch", f.entryRate, f.entryChannels, c.sampleRate, c.channels)
 	}
 	// The movie and media timescales are equal here (checkStructure), so the header
 	// durations are the presented length itself.

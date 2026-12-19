@@ -5,11 +5,11 @@
 // bridge (aacm4a, opusm4a, flacm4a), decode it back, and check what the container
 // is responsible for rather than what the inner codec is. That means the box
 // layout, headers that agree with each other (the mvhd and tkhd durations, the
-// sample entry, the dOps pre-skip, the stts run order), an edit list whose priming
-// trim and presented length match the source exactly, a decode that is
-// sample-accurate once the edit list is applied and that matches the declared
-// media duration, and a bit-exact round trip for FLAC. Perceptual quality belongs
-// to the codec repos.
+// sample entry's rate and channel count, the dOps pre-skip, the stts run order),
+// an edit list whose priming trim and presented length match the source exactly, a
+// decode that is sample-accurate once the edit list is applied and that matches
+// the declared media duration, and a bit-exact round trip for FLAC. Perceptual
+// quality belongs to the codec repos.
 //
 // The integer facts each case produces are pinned in testdata/baseline.json, so
 // a change in container behaviour fails the suite even when it still passes the
