@@ -187,6 +187,8 @@ func TestWriterEditListClamp(t *testing.T) {
 func TestCloseRejectsDelayPastMedia(t *testing.T) {
 	aac := WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k}
 	opus := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312}
+	longPreSkip := opus
+	longPreSkip.OpusPreSkip = 3840
 	for _, tc := range []struct {
 		name  string
 		cfg   WriterConfig
@@ -198,6 +200,7 @@ func TestCloseRejectsDelayPastMedia(t *testing.T) {
 		{"equal to the media", aac, 2048, 2048, true},
 		{"default at zero", opus, 0, 120, true},
 		{"default spelled out", opus, 312, 120, true},
+		{"default is the configured pre-skip", longPreSkip, 0, 960, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.cfg.EncoderDelay = tc.delay

@@ -112,14 +112,8 @@ func TestPresentationWindow(t *testing.T) {
 		durs[i] = unit
 	}
 	cfg := WriterConfig{SampleRate: 16000, Channels: 1, ASC: ascMono16k}
-	plain := writeTimed(t, cfg, durs)
-	frag := func() []byte {
-		seg := make([]fragAU, nUnits)
-		for i := range seg {
-			seg[i] = fragAU{au: []byte{byte(i), 0, 1}, dur: unit}
-		}
-		return buildFragmentedStream(t, cfg, [][]fragAU{seg})
-	}()
+	layouts := bothLayouts(t, cfg, durs)
+	plain, frag := layouts["plain"], layouts["fragmented"]
 
 	dwell := edit(seg, mt)
 	dwell.MediaRate = 0
@@ -250,12 +244,29 @@ func TestPresentationWindow(t *testing.T) {
 // media ticks than the PreSkip, the presented length is 0, not a wrapped value.
 func TestOpusShorterThanPreSkip(t *testing.T) {
 	cfg := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312, EncoderDelay: NoEdit}
-	r := mustReader(t, writeTimed(t, cfg, []uint32{120}))
-	if info := r.Info(); info.Duration != 0 || info.EncoderDelay != 312 {
-		t.Errorf("Duration = %v, EncoderDelay = %d, want 0 and 312", info.Duration, info.EncoderDelay)
+	for layout, data := range bothLayouts(t, cfg, []uint32{120}) {
+		r := mustReader(t, data)
+		if info := r.Info(); info.Duration != 0 || info.EncoderDelay != 312 || info.PresentedSamples != 0 {
+			t.Errorf("%s: Duration, EncoderDelay, PresentedSamples = %v, %d, %d, want 0, 312, 0",
+				layout, info.Duration, info.EncoderDelay, info.PresentedSamples)
+		}
+		if _, _, err := r.SeekTime(0); !errors.Is(err, ErrOutOfRange) {
+			t.Errorf("%s: SeekTime(0) err = %v, want ErrOutOfRange", layout, err)
+		}
 	}
-	if _, _, err := r.SeekTime(0); !errors.Is(err, ErrOutOfRange) {
-		t.Errorf("SeekTime(0) err = %v, want ErrOutOfRange", err)
+}
+
+// bothLayouts writes units of the given durations as a plain file and as a
+// fragmented stream of one segment.
+func bothLayouts(t *testing.T, cfg WriterConfig, durs []uint32) map[string][]byte {
+	t.Helper()
+	seg := make([]fragAU, len(durs))
+	for i, d := range durs {
+		seg[i] = fragAU{au: []byte{byte(i), 0, 1}, dur: d}
+	}
+	return map[string][]byte{
+		"plain":      writeTimed(t, cfg, durs),
+		"fragmented": buildFragmentedStream(t, cfg, [][]fragAU{seg}),
 	}
 }
 
@@ -276,20 +287,21 @@ func setMediaTimescale(tb testing.TB, data []byte, ts uint32) {
 // media_time is rescaled, rounding down like SeekTime's skip, and the Opus PreSkip
 // (already in 48 kHz samples) is not.
 func TestEncoderDelayIsInSamples(t *testing.T) {
-	t.Run("edit list rescaled", func(t *testing.T) {
-		// 16 kHz samples at a 32 kHz media timescale: media_time 101 ticks is 50.5
-		// samples.
-		cfg := WriterConfig{SampleRate: 16000, Channels: 1, ASC: ascMono16k, EncoderDelay: 101}
-		data := writeTimed(t, cfg, []uint32{2048, 2048, 2048, 2048})
-		setMediaTimescale(t, data, 32000)
-		r := mustReader(t, data)
-		if got := r.Info().EncoderDelay; got != 50 {
-			t.Errorf("EncoderDelay = %d, want 50", got)
-		}
-		if s, skip, err := r.SeekTime(0); err != nil || s != 0 || skip != 50 {
-			t.Errorf("SeekTime(0) = (%d, %d, %v), want (0, 50, nil)", s, skip, err)
-		}
-	})
+	// 16 kHz samples at a 32 kHz media timescale: media_time 101 ticks is 50.5
+	// samples, and the 8192 ticks of media are 4096.
+	aac := WriterConfig{SampleRate: 16000, Channels: 1, ASC: ascMono16k, EncoderDelay: 101}
+	for layout, data := range bothLayouts(t, aac, []uint32{2048, 2048, 2048, 2048}) {
+		t.Run("edit list rescaled/"+layout, func(t *testing.T) {
+			setMediaTimescale(t, data, 32000)
+			r := mustReader(t, data)
+			if info := r.Info(); info.EncoderDelay != 50 || info.PresentedSamples != 4046 {
+				t.Errorf("EncoderDelay, PresentedSamples = %d, %d, want 50, 4046", info.EncoderDelay, info.PresentedSamples)
+			}
+			if s, skip, err := r.SeekTime(0); err != nil || s != 0 || skip != 50 {
+				t.Errorf("SeekTime(0) = (%d, %d, %v), want (0, 50, nil)", s, skip, err)
+			}
+		})
+	}
 	// 2880 media ticks without an edit list. The pre-skip is reported as written
 	// and the window starts at the first tick at or after it: 156 of 24000 (exact),
 	// 574 of 88200 (573.3 rounded up, so SeekTime(0) is sample 312, not 311).
@@ -301,20 +313,21 @@ func TestEncoderDelayIsInSamples(t *testing.T) {
 		{24000, 113500 * time.Microsecond, 5448},
 		{88200, 26145124, 1255},
 	} {
-		t.Run(fmt.Sprintf("opus pre-skip at timescale %d", tc.timescale), func(t *testing.T) {
-			cfg := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312, EncoderDelay: NoEdit}
-			data := writeTimed(t, cfg, []uint32{960, 960, 960})
-			setMediaTimescale(t, data, tc.timescale)
-			r := mustReader(t, data)
-			info := r.Info()
-			if info.EncoderDelay != 312 || info.Duration != tc.dur || info.PresentedSamples != tc.presented {
-				t.Errorf("EncoderDelay, Duration, PresentedSamples = %d, %v, %d, want 312, %v, %d",
-					info.EncoderDelay, info.Duration, info.PresentedSamples, tc.dur, tc.presented)
-			}
-			if s, skip, err := r.SeekTime(0); err != nil || s != 0 || skip != 312 {
-				t.Errorf("SeekTime(0) = (%d, %d, %v), want (0, 312, nil)", s, skip, err)
-			}
-		})
+		cfg := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312, EncoderDelay: NoEdit}
+		for layout, data := range bothLayouts(t, cfg, []uint32{960, 960, 960}) {
+			t.Run(fmt.Sprintf("opus pre-skip at timescale %d/%s", tc.timescale, layout), func(t *testing.T) {
+				setMediaTimescale(t, data, tc.timescale)
+				r := mustReader(t, data)
+				info := r.Info()
+				if info.EncoderDelay != 312 || info.Duration != tc.dur || info.PresentedSamples != tc.presented {
+					t.Errorf("EncoderDelay, Duration, PresentedSamples = %d, %v, %d, want 312, %v, %d",
+						info.EncoderDelay, info.Duration, info.PresentedSamples, tc.dur, tc.presented)
+				}
+				if s, skip, err := r.SeekTime(0); err != nil || s != 0 || skip != 312 {
+					t.Errorf("SeekTime(0) = (%d, %d, %v), want (0, 312, nil)", s, skip, err)
+				}
+			})
+		}
 	}
 }
 
@@ -356,6 +369,12 @@ func TestPresentedSamples(t *testing.T) {
 		if got := rd.Info(); got.EncoderDelay != 48000 || got.PresentedSamples != math.MaxInt64-48000 {
 			t.Errorf("EncoderDelay, PresentedSamples = %d, %d, want 48000, MaxInt64-48000", got.EncoderDelay, got.PresentedSamples)
 		}
+		// A start whose sample count does not fit int64 saturates instead of wrapping.
+		rd = Reader{info: Info{SampleRate: 48000}}
+		rd.setPresentation(&track{mdhdTS: 1, edits: []box.ElstEntry{edit(0, 1<<62)}}, 1, huge, true)
+		if got := rd.Info(); got.EncoderDelay != math.MaxInt64 || got.PresentedSamples != 0 {
+			t.Errorf("EncoderDelay, PresentedSamples = %d, %d, want MaxInt64, 0", got.EncoderDelay, got.PresentedSamples)
+		}
 	})
 }
 
@@ -384,19 +403,21 @@ func TestNoMediaTimescale(t *testing.T) {
 		{"edit list, no mdhd", aac, missing, 0},
 		{"opus pre-skip, timescale 0", opus, zero, 312},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := mustReader(t, tc.strip(t, writeTimed(t, tc.cfg, []uint32{1024, 1024, 1024})))
-			if info := r.Info(); info.EncoderDelay != tc.delay || info.Duration != 0 || info.PresentedSamples != 0 {
-				t.Errorf("EncoderDelay, Duration, PresentedSamples = %d, %v, %d, want %d, 0, 0",
-					info.EncoderDelay, info.Duration, info.PresentedSamples, tc.delay)
-			}
-			if _, _, err := r.SeekTime(0); !errors.Is(err, ErrUnsupported) {
-				t.Errorf("SeekTime(0) err = %v, want ErrUnsupported", err)
-			}
-			if got := len(drainFrames(t, r)); got != 3 {
-				t.Errorf("read %d access units, want 3", got)
-			}
-		})
+		for layout, data := range bothLayouts(t, tc.cfg, []uint32{1024, 1024, 1024}) {
+			t.Run(tc.name+"/"+layout, func(t *testing.T) {
+				r := mustReader(t, tc.strip(t, data))
+				if info := r.Info(); info.EncoderDelay != tc.delay || info.Duration != 0 || info.PresentedSamples != 0 {
+					t.Errorf("EncoderDelay, Duration, PresentedSamples = %d, %v, %d, want %d, 0, 0",
+						info.EncoderDelay, info.Duration, info.PresentedSamples, tc.delay)
+				}
+				if _, _, err := r.SeekTime(0); !errors.Is(err, ErrUnsupported) {
+					t.Errorf("SeekTime(0) err = %v, want ErrUnsupported", err)
+				}
+				if got := len(drainFrames(t, r)); got != 3 {
+					t.Errorf("read %d access units, want 3", got)
+				}
+			})
+		}
 	}
 }
 
