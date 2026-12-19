@@ -5,6 +5,7 @@ package opusm4a
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -122,8 +123,40 @@ func TestDecodeFollowsMappingTable(t *testing.T) {
 	}
 }
 
-// TestDecodeChannelLayoutVerdicts pins which channel layouts decode and which
-// sentinel the others return. NewReader opens every one of them: the layout
+// TestDecodeSurroundLayouts decodes every channel layout RFC 7845 section 5.1.1.2
+// defines for mapping family 1, from packets of the longest duration. The last one
+// decodes exactly maxOpusChannels channels.
+func TestDecodeSurroundLayouts(t *testing.T) {
+	for i, table := range [][]byte{
+		{1, 0, 0},
+		{1, 1, 0, 1},
+		{2, 1, 0, 2, 1},
+		{2, 2, 0, 1, 2, 3},
+		{3, 2, 0, 4, 1, 2, 3},
+		{4, 2, 0, 4, 1, 2, 3, 5},
+		{4, 3, 0, 4, 1, 2, 3, 5, 6},
+		{5, 3, 0, 6, 1, 2, 3, 4, 5, 7},
+	} {
+		channels := i + 1
+		t.Run(fmt.Sprintf("%d channels", channels), func(t *testing.T) {
+			// Each stream's packet is a TOC byte for two zero-length 60 ms frames. All
+			// but the last stream's are self-delimited, which adds a length byte of 0.
+			packet := bytes.Repeat([]byte{0x19, 0}, int(table[0]))
+			packet = packet[:len(packet)-1]
+			file := buildOpusFile(t, dopsBody(byte(channels), 1, table...), maxSamplesPerChannel, [][]byte{packet})
+			pcm, _, err := DecodeInterleaved(bytes.NewReader(file))
+			if err != nil {
+				t.Fatalf("DecodeInterleaved: %v", err)
+			}
+			if want := 5760 * channels * 2; len(pcm) != want {
+				t.Errorf("decoded %d bytes, want %d", len(pcm), want)
+			}
+		})
+	}
+}
+
+// TestDecodeChannelLayoutVerdicts pins which sentinel a channel layout that does not
+// decode returns. NewReader opens every one of them: the layout
 // matters to a decoder, not to demuxing.
 func TestDecodeChannelLayoutVerdicts(t *testing.T) {
 	// One mono packet of two zero-length 60 ms frames: 120 ms from two bytes.
@@ -134,17 +167,17 @@ func TestDecodeChannelLayoutVerdicts(t *testing.T) {
 		more []uint16 // channel counts of further stsd boxes, see buildOpusFile
 		want error
 	}{
-		{name: "family 1, 8 channels", dops: dopsBody(8, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0)},
-
 		{name: "family 0, 3 channels", dops: dopsBody(3, 0), want: m4a.ErrUnsupported},
 		{name: "family 255, 9 channels and no table", dops: dopsBody(9, 255), want: m4a.ErrUnsupported},
 		{name: "family 2", dops: dopsBody(1, 2, 1, 0, 0), want: m4a.ErrUnsupported},
 		{name: "family 3", dops: dopsBody(1, 3, 1, 0, 0), want: m4a.ErrUnsupported},
 		{name: "family 254", dops: dopsBody(1, 254, 1, 0, 0), want: m4a.ErrUnsupported},
+		{name: "8 channels of 9 decoded", dops: dopsBody(8, 1, 5, 4, 0, 1, 2, 3, 4, 5, 6, 7), want: m4a.ErrUnsupported},
+		{name: "1 channel of 255 decoded", dops: dopsBody(1, 255, 255, 0, 0), want: m4a.ErrUnsupported},
+		{name: "more decoded channels than a table can index", dops: dopsBody(1, 255, 128, 128, 0), want: m4a.ErrUnsupported},
 
 		{name: "no streams", dops: dopsBody(1, 1, 0, 0, 255), want: m4a.ErrCorrupt},
 		{name: "more coupled streams than streams", dops: dopsBody(2, 1, 1, 2, 0, 1), want: m4a.ErrCorrupt},
-		{name: "256 decoded channels", dops: dopsBody(1, 255, 128, 128, 0), want: m4a.ErrCorrupt},
 		{name: "entry one past the decoded channels", dops: dopsBody(2, 1, 1, 1, 0, 2), want: m4a.ErrCorrupt},
 		{name: "table one entry short", dops: dopsBody(2, 1, 1, 1, 0), want: m4a.ErrCorrupt},
 		{name: "dOps declares no channels", dops: dopsBody(0, 1, 1, 1, 0, 1), want: m4a.ErrCorrupt},
@@ -155,12 +188,8 @@ func TestDecodeChannelLayoutVerdicts(t *testing.T) {
 			if _, err := m4a.NewReader(bytes.NewReader(file)); err != nil {
 				t.Fatalf("NewReader: %v", err)
 			}
-			pcm, info, err := DecodeInterleaved(bytes.NewReader(file))
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("err = %v, want %v", err, tc.want)
-			}
-			if want := maxSamplesPerChannel * info.Channels * 2; tc.want == nil && len(pcm) != want {
-				t.Errorf("decoded %d bytes, want %d", len(pcm), want)
+			if _, _, err := DecodeInterleaved(bytes.NewReader(file)); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
 			}
 		})
 	}

@@ -49,12 +49,19 @@ const frameSamplesPerChannel = opusRate / 50 // 960
 // rather than a hint.
 const maxSamplesPerChannel = 120 * opusRate / 1000 // 5760
 
-// maxOpusChannels is the most channels this bridge decodes. RFC 7845 section
-// 5.1.1.2 defines mapping family 1 for 1 to 8 channels. Family 255 allows up to 255,
-// but a mapping table can route one stream to every output, so without a cap a
-// two-byte packet would expand to 120 ms of 255 channels. newPacketDecoder rejects
-// more before a decode starts, so pcmReservation's clamp to this value is defence in
-// depth rather than a reachable path.
+// maxOpusChannels is the most channels this bridge decodes, counted twice: the
+// output channels, and the channels the file's streams decode to (the stream count
+// plus the coupled count). RFC 7845 section 5.1.1.2 defines mapping family 1 for 1 to
+// 8 channels, and none of its layouts decodes more channels than it outputs.
+//
+// Family 255 allows up to 255 of each, and both need the cap. A mapping table can
+// route one stream to every output, so a two-byte packet would expand to 120 ms of
+// 255 channels. It can also leave streams unused: the decoder runs every stream of a
+// packet regardless, and m4a.DefaultMaxDecodedBytes counts only the output PCM, so
+// the work spent on unused streams would have no bound.
+//
+// newPacketDecoder rejects more before it builds a decoder, so pcmReservation's clamp
+// to this value is defence in depth rather than a reachable path.
 const maxOpusChannels = 8
 
 // The channel mapping families (RFC 7845 section 5.1.1) this bridge decodes.
@@ -204,9 +211,11 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 // Family 255 gives its channels no speaker meaning. The family is byte 10 of
 // Info.CodecConfig.
 //
-// A file with another mapping family (2 and 3 are ambisonics) or more channels
-// returns an error wrapping m4a.ErrUnsupported, and one whose mapping table is
-// truncated or describes no valid layout returns an error wrapping m4a.ErrCorrupt.
+// A file with another mapping family (2 and 3 are ambisonics), with more channels, or
+// with streams that decode to more than 8 channels in total, unused ones included,
+// returns an error wrapping m4a.ErrUnsupported. One whose mapping table is truncated,
+// or describes no valid layout within those limits, returns an error wrapping
+// m4a.ErrCorrupt.
 //
 // The decode is bounded at m4a.DefaultMaxDecodedBytes: a stream that decodes to
 // more stops with an error wrapping m4a.ErrDecodeLimit instead of growing the
@@ -280,9 +289,9 @@ func DecodeInterleavedLimit(r io.ReadSeeker, maxBytes int) ([]byte, m4a.Info, er
 // each packet's interleaved little-endian 16-bit PCM to fn. It accumulates
 // nothing, so a stream of any length decodes in the memory of a single packet plus
 // the decoder state, which is what makes it the shape to reach for with input the
-// caller did not produce. The state grows with the streams the file declares, not
-// with its length: about 0.1 MB for stereo, 0.3 MB for 5.1, and at most about 15 MB
-// for a file that declares 255 streams. The PCM has the same channel order, priming
+// caller did not produce. The state depends on the file's streams, not on its
+// length: under 0.1 MB for stereo, about 0.3 MB for 5.1, and about 0.5 MB for the
+// most a file can ask for, 8 mono streams. The PCM has the same channel order, priming
 // and padding DecodeInterleaved returns, so the same Info.EncoderDelay and
 // Info.PresentedSamples trimming described there applies.
 //
@@ -361,6 +370,9 @@ func newPacketDecoder(dopsBody []byte, channels int) (packetDecoder, error) {
 		streams, coupled, mapping, err := dops.ChannelMapping()
 		if err != nil {
 			return nil, fmt.Errorf("go-m4a/opusm4a: %w: %w", err, m4a.ErrCorrupt)
+		}
+		if decoded := streams + coupled; decoded > maxOpusChannels {
+			return nil, fmt.Errorf("go-m4a/opusm4a: unsupported layout of %d decoded channels, want at most %d: %w", decoded, maxOpusChannels, m4a.ErrUnsupported)
 		}
 		// NewMultistreamDecoder validates the counts, the mapping length and every
 		// entry before it allocates, and all of those come from the file.

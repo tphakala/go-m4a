@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `Info.PresentedSamples`: the number of decoded samples per channel to keep after skipping `Info.EncoderDelay`. Use it to trim decoded audio instead of rescaling `Info.Duration`, which loses a sample on many lengths when the product is truncated.
-- `opusm4a` decodes Opus with channel mapping family 1 (surround) or 255 (discrete channels), up to 8 channels, in the file's mapping order. Files of more than two channels returned `ErrUnsupported` before, so check `Info.Channels` if the code assumes stereo.
+- `opusm4a` decodes Opus with channel mapping family 1 (surround) or 255 (discrete channels), up to 8 channels, in the file's mapping order. A file whose streams decode to more than 8 channels in total, unused ones included, returns `ErrUnsupported`. Files of more than two channels returned `ErrUnsupported` before, so check `Info.Channels` if the code assumes stereo.
 
 ### Changed
 

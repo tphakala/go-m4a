@@ -65,8 +65,8 @@ an adversarial concern.
 return an error wrapping `m4a.ErrDecodeLimit`; see that constant for how the
 value was chosen. `DecodeInterleavedLimit` takes the ceiling as an argument (zero
 or less for none), and `DecodeStream` hands each frame's PCM to a callback
-without accumulating at all, so it decodes a stream of any length in memory
-proportional to a single frame. What those decodes reserve up front is bounded
+without accumulating at all, so it decodes a stream of any length in the memory of
+a single frame plus the decoder state. What those decodes reserve up front is bounded
 separately, by what the container corroborates, by a fixed ceiling and by the
 limit itself, so a file that declares an implausible length cannot make the
 decoder allocate for the claim before decoding anything.
@@ -113,8 +113,8 @@ route the stream to an external decoder. Surround is covered for **FLAC** up to 
 channels both ways and for **Opus** up to 8 channels on decode; writing
 more-than-stereo Opus is still open
 ([#5](https://github.com/tphakala/go-m4a/issues/5)). Opus mapping families 2 and 3
-(ambisonics) return `ErrUnsupported` from `opusm4a`, while the core reader still
-demuxes them.
+(ambisonics), and files whose Opus streams decode to more than 8 channels in total,
+return `ErrUnsupported` from `opusm4a`, while the core reader still demuxes them.
 
 ## Audio quality
 
