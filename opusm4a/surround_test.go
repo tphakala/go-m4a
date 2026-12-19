@@ -123,9 +123,9 @@ func TestDecodeFollowsMappingTable(t *testing.T) {
 	}
 }
 
-// TestDecodeSurroundLayouts decodes every channel layout RFC 7845 section 5.1.1.2
-// defines for mapping family 1, from packets of the longest duration. The last one
-// decodes exactly maxOpusChannels channels.
+// TestDecodeSurroundLayouts decodes the layout libopus writes for each channel count
+// of mapping family 1, from packets of the longest duration. The last one decodes
+// exactly maxOpusChannels channels.
 func TestDecodeSurroundLayouts(t *testing.T) {
 	for i, table := range [][]byte{
 		{1, 0, 0},
