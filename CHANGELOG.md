@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-19
+
 ### Added
 
 - `Info.PresentedSamples`: the number of decoded samples per channel to keep after skipping `Info.EncoderDelay`. Use it to trim decoded audio instead of rescaling `Info.Duration`, which loses a sample on many lengths when the product is truncated.
@@ -80,7 +82,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Releases up to and including v0.5.0 predate this file; see the [GitHub releases](https://github.com/tphakala/go-m4a/releases) and the git tags for their history.
 
-[Unreleased]: https://github.com/tphakala/go-m4a/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/tphakala/go-m4a/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/tphakala/go-m4a/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/tphakala/go-m4a/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/tphakala/go-m4a/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tphakala/go-m4a/compare/v0.6.0...v0.7.0
