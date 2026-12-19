@@ -78,11 +78,11 @@ const (
 // The encoder priming is trimmed with an edit list, as in the non-fragmented
 // writer: EncoderDelay zero selects the codec's default priming, a positive value
 // trims exactly that many samples, and NoEdit omits the edit list entirely. A
-// codec with no priming at all (FLAC) also gets no edit list, since there would be
-// nothing to trim. The entry uses segment_duration 0, the open-ended form used by
-// fragmented-MP4 packagers for a track whose duration is not yet known; it is a
-// de-facto convention rather than a normative rule, and ffmpeg's HLS fMP4 packager
-// emits exactly the same (0, 0) shape.
+// codec with no priming at all (FLAC) also gets no edit list when EncoderDelay is
+// zero, since there would be nothing to trim. The entry uses segment_duration 0,
+// the open-ended form used by fragmented-MP4 packagers for a track whose duration
+// is not yet known; it is a de-facto convention rather than a normative rule, and
+// ffmpeg's HLS fMP4 packager emits exactly the same (0, 0) shape.
 //
 // Note that ffmpeg's HLS fMP4 packager writes an edit list that trims nothing
 // (media_time 0), and its plain fragmented path (-movflags +empty_moov) writes no

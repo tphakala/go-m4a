@@ -42,7 +42,7 @@ A change that violates one of these is wrong even if tests pass.
 4. **Typed errors with `%w`.** Map conditions to the sentinels in `errors.go` so callers can use `errors.Is`:
    - `ErrCorrupt`: malformed container, or a well-formed container whose codec payload will not decode (the bridges return it for that too).
    - `ErrUnsupported`: well-formed but out of scope (no audio track, other codec, unsupported fragment base offset, init segment with no samples, a time seek on a track with no sample timing or an edit list that does not reduce to one presented window).
-   - `ErrClosed`: `WriteFrame`, `SetSTREAMINFO` or `Close` after a `Close` that started finalizing.
+   - `ErrClosed`: `WriteFrame` or `SetSTREAMINFO` once a `Close` has started finalizing, or `Close` after a successful `Close`.
    - `ErrOutOfRange`: `Reader.SeekSample` index outside `[0, Info().FrameCount)`, a `Reader.SeekTime` time before 0 or at or past the presented end, or a `Writer.Close` whose `EncoderDelay` exceeds the media written (the codec's default delay is exempt), or whose `EncoderDelay` plus `MediaLength`, the default delay included, ends the edit list past it; a caller error, not a verdict on the file.
    - `ErrBoxTooLarge` and `ErrDecodeLimit`: resource limits, not verdicts on the file. Keep them distinct from `ErrCorrupt`.
    - A `Reader` read that runs out of bytes inside the stream length measured at open, at open or for a frame, is a wrapped `io.ErrUnexpectedEOF`, never `io.EOF` (which callers take as the clean end of frames) and never `ErrCorrupt`.

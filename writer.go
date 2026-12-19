@@ -353,7 +353,7 @@ func newTrackMeta(cfg WriterConfig) trackMeta {
 // per-sample duration. It works for AAC-LC, whose every AU is 1024 samples. For
 // Opus and FLAC, whose frames vary in duration, it returns an error directing the
 // caller to WriteFrameDuration. It rejects a nil or empty access unit, and any
-// call after Close.
+// call once Close has begun finalizing the file.
 func (w *Writer) WriteFrame(au []byte) error {
 	if w.defaultDuration == 0 {
 		// Opus and FLAC frames vary in duration, so there is no fixed value
@@ -368,7 +368,7 @@ func (w *Writer) WriteFrame(au []byte) error {
 // table. sampleDuration is the number of samples per channel the access unit
 // decodes to: 1024 for an AAC-LC AU, the packet's 48 kHz sample count for Opus, or
 // the block size for FLAC. It rejects a nil or empty access unit, a zero duration,
-// and any call after Close.
+// and any call once Close has begun finalizing the file.
 func (w *Writer) WriteFrameDuration(au []byte, sampleDuration uint32) error {
 	if w.writeErr != nil {
 		return w.writeErr
