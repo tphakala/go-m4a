@@ -126,8 +126,8 @@ func TestWriterCloseSeekRetry(t *testing.T) {
 		t.Fatalf("Close with a failing seek = %v, want wrapped errInjectedSeek", err)
 	}
 
-	// Finalizing has moved the stream position, so nothing may be added before the
-	// retry.
+	// A Close that has started finalizing may have moved the stream position, so
+	// nothing may be added before the retry.
 	if err := w.WriteFrame(frames[0]); !errors.Is(err, ErrClosed) {
 		t.Errorf("WriteFrame after a Close that failed finalizing = %v, want ErrClosed", err)
 	}
