@@ -313,16 +313,14 @@ error in the target or the access unit before it. A successful seek clears a
 latched error.
 
 After a seek the output is byte for byte what a linear read has from there, unless
-an access unit before the target is damaged. To keep the noise of perceptual noise
-substitution exact, a seek parses every access unit between the current position
-and the target, and one back past the unit last read starts over from the
-beginning of the file. That takes 0.3 to 0.9 s per hour of 48 kHz audio on an
-i7-1260P and 0.9 to 2.4 s on a Raspberry Pi 5. The `Decoder` documentation covers
-untrusted files, network sources and overlapping windows.
+an access unit before the target is damaged. To get there the decoder parses every
+access unit between the current position and the target, and starts over from the
+beginning of the file for a seek back past the unit last read. That takes 0.3 to
+0.9 s per hour of 48 kHz audio on an i7-1260P and 0.9 to 2.4 s on a Raspberry Pi 5.
 
-An access unit with no audio element decodes to 1024 samples per channel of
-silence and resets the codec, so access unit `i` always starts at sample `i*1024`.
-`NewDecoder` emits nothing for such a unit, so the two outputs differ after one.
+An access unit with no audio element decodes to 1024 samples of silence per
+channel, where `NewDecoder` emits nothing. See the `Decoder` documentation for the
+details, and for seeks in untrusted files and network sources.
 
 ### opusm4a and flacm4a: the go-opus and go-flac bridges
 

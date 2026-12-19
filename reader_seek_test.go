@@ -40,8 +40,7 @@ func seekTargets(r *Reader) []int {
 // following reads return exactly the units a sequential read returned from that
 // point on, then a clean io.EOF. Every seek after the first starts from the end
 // of the stream on the same Reader, so it also covers seeking back from io.EOF.
-// It then steps from unit 0 to each unit without reading, which is how aacm4a
-// passes over units it cannot read.
+// It then steps from unit 0 to each unit without reading.
 func assertSeekMatchesSequential(t *testing.T, r *Reader, want [][]byte) {
 	t.Helper()
 	for _, at := range seekTargets(r) {

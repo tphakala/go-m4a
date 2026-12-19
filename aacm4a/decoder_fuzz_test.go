@@ -58,13 +58,6 @@ func FuzzSeekableDecoder(f *testing.F) {
 			typed("open", err)
 			return
 		}
-		open := func() *Decoder {
-			d, _, err := NewSeekableDecoder(bytes.NewReader(data))
-			if err != nil {
-				t.Fatalf("second open: %v", err)
-			}
-			return d
-		}
 		// A unit of one byte decodes to a full frame of silence, so a long track is
 		// held to the basic contract only and its output is not kept.
 		compare := info.FrameCount <= 1024
@@ -72,7 +65,8 @@ func FuzzSeekableDecoder(f *testing.F) {
 		var whole []byte
 		var wholeErr error
 		if compare {
-			whole, wholeErr = io.ReadAll(open())
+			linear, _ := newSeekable(t, data)
+			whole, wholeErr = io.ReadAll(linear)
 			typed("linear read", wholeErr)
 		}
 
@@ -110,7 +104,7 @@ func FuzzSeekableDecoder(f *testing.F) {
 				t.Fatalf("SeekTime(%d): read %d bytes, %v; %s has %d, %v", nanos, n, err, what, len(want), wantErr)
 			}
 		}
-		fresh := open()
+		fresh, _ := newSeekable(t, data)
 		if err := fresh.SeekTime(time.Duration(nanos)); err != nil {
 			t.Fatalf("SeekTime(%d) on a fresh decoder: %v", nanos, err)
 		}

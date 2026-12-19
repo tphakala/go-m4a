@@ -245,6 +245,26 @@ func newSeekable(tb testing.TB, data []byte) (*Decoder, m4a.Info) {
 	return d, info
 }
 
+// mustSeek calls d.SeekSample, which must succeed.
+func mustSeek(tb testing.TB, d *Decoder, target int) {
+	tb.Helper()
+	if err := d.SeekSample(target); err != nil {
+		tb.Fatalf("SeekSample(%d): %v", target, err)
+	}
+}
+
+// requireSeek seeks d to access unit target and checks that the rest of the
+// output is want.
+func requireSeek(tb testing.TB, d *Decoder, target int, want []byte) {
+	tb.Helper()
+	mustSeek(tb, d, target)
+	got, err := io.ReadAll(d)
+	if err != nil {
+		tb.Fatalf("ReadAll after SeekSample(%d): %v", target, err)
+	}
+	requireSame(tb, fmt.Sprintf("after SeekSample(%d)", target), got, want)
+}
+
 // sampleTime converts a sample count at rate to a Duration. The truncation stays
 // far below the half-tick rounding Reader.SeekTime applies, so it resolves back
 // to n.

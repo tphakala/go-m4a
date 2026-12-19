@@ -1028,9 +1028,9 @@ func (rd *Reader) SeekSample(sample int) error {
 	if sample < 0 || sample >= rd.sampleCount {
 		return fmt.Errorf("go-m4a: seek to sample %d, track has %d: %w", sample, rd.sampleCount, ErrOutOfRange)
 	}
-	// Staying put or stepping to the next unit, which is how aacm4a passes over
-	// units it cannot read, needs no walk. The one below starts at the chunk's
-	// first unit, so stepping through a chunk with it would be quadratic.
+	// Staying put or stepping to the next unit needs no walk. The one below starts
+	// at the chunk's first unit, so stepping through a chunk with it would be
+	// quadratic.
 	switch sample - rd.nextSample {
 	case 0:
 		return nil
