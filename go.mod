@@ -9,11 +9,11 @@ require (
 	// considers every build tag.
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
 	github.com/tphakala/go-aac v0.7.2
-	github.com/tphakala/go-flac v1.4.0
-	github.com/tphakala/go-opus v1.4.0
+	github.com/tphakala/go-flac v1.5.0
+	github.com/tphakala/go-opus v1.5.0
 )
 
 require (
-	github.com/tphakala/simd v1.16.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	github.com/tphakala/simd v1.19.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
