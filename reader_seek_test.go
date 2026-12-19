@@ -39,6 +39,7 @@ func seekTargets(r *Reader) []int {
 // following reads return exactly the units a sequential read returned from that
 // point on, then a clean io.EOF. Every seek after the first starts from the end
 // of the stream on the same Reader, so it also covers seeking back from io.EOF.
+// It then steps from unit 0 to each unit without reading.
 func assertSeekMatchesSequential(t *testing.T, r *Reader, want [][]byte) {
 	t.Helper()
 	for _, at := range seekTargets(r) {
@@ -56,6 +57,20 @@ func assertSeekMatchesSequential(t *testing.T, r *Reader, want [][]byte) {
 		}
 		if _, err := r.ReadFrame(); !errors.Is(err, io.EOF) {
 			t.Fatalf("SeekSample(%d): read past end = %v, want io.EOF", at, err)
+		}
+	}
+	for i := range want {
+		for at := range i + 1 {
+			if err := r.SeekSample(at); err != nil {
+				t.Fatalf("stepping to unit %d: SeekSample(%d): %v", i, at, err)
+			}
+		}
+		got, err := r.ReadFrame()
+		if err != nil {
+			t.Fatalf("stepping to unit %d: read: %v", i, err)
+		}
+		if !bytes.Equal(got, want[i]) {
+			t.Fatalf("stepping to unit %d: the unit differs from the sequential read", i)
 		}
 	}
 }
@@ -115,6 +130,49 @@ func TestSeekSampleConstantSize(t *testing.T) {
 	// constant-size form a third-party stsz may use, which is equivalent here.
 	r.sizes, r.constSize = nil, size
 	assertSeekMatchesSequential(t, r, frames)
+}
+
+// TestSeekSampleEmptyChunks covers chunks that hold no unit, at the start, in
+// the middle (two in a row) and at the end. Their offsets point at no unit, so a
+// cursor left on one reads the wrong bytes.
+func TestSeekSampleEmptyChunks(t *testing.T) {
+	frames := synthFrames(9)
+	r := readerFromWriter(t, WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k}, frames)
+	first := r.chunkOffsets[0]
+	second := first
+	for _, f := range frames[:4] {
+		second += int64(len(f))
+	}
+	// The Writer emits one chunk; split it at unit 4.
+	r.samplesPerChunk = []int64{0, 4, 0, 0, 5, 0}
+	r.chunkOffsets = []int64{0, first, 0, 0, second, 0}
+	r.resetCursor()
+	assertSeekMatchesSequential(t, r, frames)
+}
+
+// TestSeekSampleStepsWithoutWalking steps to each unit and seeks to it once more,
+// as aacm4a does when it passes over a unit and when it reads one. Neither may go
+// through the chunk from its first unit: stepping would then be quadratic, and a
+// small file could hold up a seek for minutes. The sizes before the cursor are
+// cleared along the way, so a seek that adds them up ends at the wrong offset.
+func TestSeekSampleStepsWithoutWalking(t *testing.T) {
+	frames := synthFrames(9)
+	r := readerFromWriter(t, WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k}, frames)
+	want := r.curOffset
+	for i, f := range frames {
+		for _, what := range []string{"step to", "seek again to"} {
+			if err := r.SeekSample(i); err != nil {
+				t.Fatalf("%s unit %d: %v", what, i, err)
+			}
+			if r.curOffset != want {
+				t.Fatalf("%s unit %d: offset %d, want %d", what, i, r.curOffset, want)
+			}
+			if i > 0 {
+				r.sizes[i-1] = 0
+			}
+		}
+		want += int64(len(f))
+	}
 }
 
 // TestSeekSampleMidStream seeks after partial reads, both backwards and

@@ -154,6 +154,7 @@ Intentional, do not flag:
 - `DecodeInterleaved` returning priming and trailing padding unchanged; the caller trims with `Info`.
 - Atomic package-level decode limits in the bridges, used as test seams.
 - `aacm4a` having no accumulating decode and no limit: `NewDecoder` and `NewSeekableDecoder` stream, and a caller that accumulates owns the bound.
+- `aacm4a.Decoder` parsing every access unit before a seek target, and ignoring decode errors and stepping over refused units while it does; that is what makes a seek exact. Failed reads of the source are not ignored.
 - The `aacm4a` convenience path accepting only 44100 and 48000 Hz while the core writer accepts more; that is go-aac's encoder limit.
 - The reader labelling an HE-AAC track `CodecAACLC`; the `esds` object type names the MPEG-4 Audio family, and the `aacm4a` decoder rejects HE-AAC with `pcm.ErrUnsupportedSBR` or `pcm.ErrUnsupportedPS`.
 - Duplicated shape between `opusm4a` and `flacm4a`; the two bridges deliberately expose the same API.

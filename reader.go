@@ -1013,12 +1013,12 @@ func (rd *Reader) sizeOf(i int) uint32 {
 // Info().FrameCount) so that the next ReadFrame, ReadFrameInto or RawStream read
 // returns that unit. It does no I/O: the position is computed from the sample
 // tables already in memory, walking the chunk table to the chunk that holds the
-// sample and summing the sizes before it within that chunk. Skipping ahead this
-// way costs at most one seek and one window refill on the next read, and none
-// when the target already lies in the read-ahead window, where reading through
-// the skipped units transfers every byte in between. An index outside
-// [0, Info().FrameCount) returns an error wrapping ErrOutOfRange and leaves the
-// cursor unchanged.
+// sample and summing the sizes before it within that chunk. A seek to the current
+// or the next unit does not walk the tables. Skipping ahead this way costs at
+// most one seek and one window refill on the next read, and none when the target
+// already lies in the read-ahead window, where reading through the skipped units
+// transfers every byte in between. An index outside [0, Info().FrameCount)
+// returns an error wrapping ErrOutOfRange and leaves the cursor unchanged.
 //
 // It may be called at any point, including after the end of the stream. An
 // io.Reader returned by an earlier RawStream call may hold part of a frame read
@@ -1027,6 +1027,16 @@ func (rd *Reader) sizeOf(i int) uint32 {
 func (rd *Reader) SeekSample(sample int) error {
 	if sample < 0 || sample >= rd.sampleCount {
 		return fmt.Errorf("go-m4a: seek to sample %d, track has %d: %w", sample, rd.sampleCount, ErrOutOfRange)
+	}
+	// Staying put or stepping to the next unit needs no walk. The one below starts
+	// at the chunk's first unit, so stepping through a chunk with it would be
+	// quadratic.
+	switch sample - rd.nextSample {
+	case 0:
+		return nil
+	case 1:
+		rd.advance(rd.sizeOf(rd.nextSample))
+		return nil
 	}
 	var (
 		chunk int

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -104,6 +105,12 @@ func encodeFixture(tb testing.TB, rate, channels, bitrate int, noisy, disablePNS
 		EncoderDelay: aac.EncoderDelay,
 		MediaLength:  int64(total),
 	}
+	return fixture{data: muxUnits(tb, wcfg, aus), aus: aus, wcfg: wcfg, stats: enc.Stats(), rate: rate, channels: channels}
+}
+
+// muxUnits writes aus to an in-memory .m4a.
+func muxUnits(tb testing.TB, wcfg m4a.WriterConfig, aus [][]byte) []byte {
+	tb.Helper()
 	var ws testutil.WriteSeeker
 	w, err := m4a.NewWriter(&ws, wcfg)
 	if err != nil {
@@ -117,8 +124,31 @@ func encodeFixture(tb testing.TB, rate, channels, bitrate int, noisy, disablePNS
 	if err := w.Close(); err != nil {
 		tb.Fatalf("Close: %v", err)
 	}
-	return fixture{data: ws.Bytes(), aus: aus, wcfg: wcfg, stats: enc.Stats(), rate: rate, channels: channels}
+	return ws.Bytes()
 }
+
+// remux writes aus with f's config. MediaLength is cleared, since aus may hold
+// fewer units than f.
+func (f *fixture) remux(tb testing.TB, aus [][]byte) []byte {
+	tb.Helper()
+	wcfg := f.wcfg
+	wcfg.MediaLength = 0
+	return muxUnits(tb, wcfg, aus)
+}
+
+// withEmptyUnits returns f's access units with those at the given indices
+// replaced by one that holds no audio element, just the ID_END element.
+func (f *fixture) withEmptyUnits(at ...int) [][]byte {
+	aus := slices.Clone(f.aus)
+	for _, i := range at {
+		aus[i] = []byte{0xE0}
+	}
+	return aus
+}
+
+// emptyRuns returns indices for withEmptyUnits that cover the first unit, a
+// single one, a run and the last unit.
+func (f *fixture) emptyRuns() []int { return []int{0, 40, 60, 61, 62, len(f.aus) - 1} }
 
 // fixtureCache holds encoded fixtures by key so tests that share a config encode
 // it once. Callers must not modify the cached slices.
@@ -194,6 +224,17 @@ func linear(tb testing.TB, data []byte) []byte {
 	return out
 }
 
+// linearSeekable reads data from start to end with a Decoder and no seek.
+func linearSeekable(tb testing.TB, data []byte) []byte {
+	tb.Helper()
+	d, _ := newSeekable(tb, data)
+	out, err := io.ReadAll(d)
+	if err != nil {
+		tb.Fatalf("linear read: %v", err)
+	}
+	return out
+}
+
 // newSeekable opens data with NewSeekableDecoder.
 func newSeekable(tb testing.TB, data []byte) (*Decoder, m4a.Info) {
 	tb.Helper()
@@ -202,6 +243,26 @@ func newSeekable(tb testing.TB, data []byte) (*Decoder, m4a.Info) {
 		tb.Fatalf("NewSeekableDecoder: %v", err)
 	}
 	return d, info
+}
+
+// mustSeek calls d.SeekSample, which must succeed.
+func mustSeek(tb testing.TB, d *Decoder, target int) {
+	tb.Helper()
+	if err := d.SeekSample(target); err != nil {
+		tb.Fatalf("SeekSample(%d): %v", target, err)
+	}
+}
+
+// requireSeek seeks d to access unit target and checks that the rest of the
+// output is want.
+func requireSeek(tb testing.TB, d *Decoder, target int, want []byte) {
+	tb.Helper()
+	mustSeek(tb, d, target)
+	got, err := io.ReadAll(d)
+	if err != nil {
+		tb.Fatalf("ReadAll after SeekSample(%d): %v", target, err)
+	}
+	requireSame(tb, fmt.Sprintf("after SeekSample(%d)", target), got, want)
 }
 
 // sampleTime converts a sample count at rate to a Duration. The truncation stays

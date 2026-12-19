@@ -11,7 +11,7 @@ import (
 // and supports seeking anywhere, which is what the Writer needs to patch the
 // mdat size and append moov. Its zero value is ready to use.
 //
-// Write reallocates and copies whenever it extends the buffer, so a benchmark
+// Write may reallocate and copy when it extends the buffer, so a benchmark
 // warms the sink up once and calls Rewind between iterations; later writes of
 // the same length then allocate nothing in the sink.
 type WriteSeeker struct {
@@ -25,9 +25,7 @@ type WriteSeeker struct {
 func (m *WriteSeeker) Write(p []byte) (int, error) {
 	end := m.pos + int64(len(p))
 	if end > int64(len(m.buf)) {
-		grown := make([]byte, end)
-		copy(grown, m.buf)
-		m.buf = grown
+		m.buf = append(m.buf, make([]byte, end-int64(len(m.buf)))...)
 	}
 	copy(m.buf[m.pos:end], p)
 	m.pos = end

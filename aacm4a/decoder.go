@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	aac "github.com/tphakala/go-aac"
@@ -16,15 +17,14 @@ import (
 
 const (
 	// seekPreRoll is how many access units a seek decodes and discards ahead of
-	// the target. One unit restores everything an AAC-LC decoder carries across
-	// frames apart from PNS: the MDCT overlap-add buffer and the window shape of
-	// the previous frame (TNS is per frame, and LTP does not exist in AAC-LC).
-	// Measured against a linear decode on go-aac encodes with PNS disabled, short
-	// windows and TNS included, a pre-roll of 1 and of 2 are both bit-exact at
-	// every target; the second unit is margin against any one-frame state not
-	// identified, at the cost of one extra unit decoded per seek. More buys
-	// nothing measurable, and no amount of pre-roll restores PNS state.
-	seekPreRoll = 2
+	// the target. The units before those only go through SkipFrame, which keeps
+	// the PNS generator and the window history in step but clears the overlap-add
+	// buffer. One decoded unit refills that buffer, and nothing else crosses a
+	// frame in AAC-LC, so the target is exact. The codec reset that follows a unit
+	// with no audio element is an exact start too, since a linear read resets
+	// there as well. A second unit would only make a seek fail on a damaged unit
+	// two before the target.
+	seekPreRoll = 1
 
 	// maxAccessUnit is the largest access unit the decoder accepts, the same
 	// ceiling the m4a.Reader's RawStream enforces, so NewDecoder and the
@@ -33,16 +33,19 @@ const (
 	maxAccessUnit = 0xffff
 )
 
-// Decoder streams the PCM of an AAC-LC .m4a as interleaved little-endian S16,
-// exactly like the go-aac decoder NewDecoder returns, and adds random access:
-// SeekSample and SeekTime reposition the output, and the decoder handles the
-// codec pre-roll itself. Build one with NewSeekableDecoder. NewDecoder returns
-// an *aacpcm.Decoder, not this type.
+// Decoder streams the PCM of an AAC-LC .m4a as interleaved little-endian S16 and
+// adds random access: SeekSample and SeekTime reposition the output, and the
+// decoder handles the codec pre-roll itself. Build one with NewSeekableDecoder.
+// NewDecoder returns an *aacpcm.Decoder, not this type.
 //
-// Without a seek the output is byte for byte what NewDecoder produces, with one
-// difference: an access unit that carries no audio element makes Read fail with
-// an error matching aacpcm.ErrCorruptStream and m4a.ErrCorrupt, where
-// NewDecoder's decoder silently emits nothing for it.
+// Without a seek the output is byte for byte what NewDecoder produces, unless an
+// access unit carries no audio element. This decoder outputs 1024 samples per
+// channel of silence for such a unit, so access unit i always starts at sample
+// i*1024, and resets the codec. NewDecoder's decoder emits nothing for it and
+// keeps its state. After such a unit the two therefore differ in position, in
+// the first audio unit, which fades in here, and on a stream that uses
+// perceptual noise substitution (PNS) in the noise from there on. A damaged unit
+// can look like one with no audio element.
 //
 // Their errors also differ when the stream ends before a frame the sample table
 // places inside it: Read returns a wrapped io.ErrUnexpectedEOF, where
@@ -58,30 +61,51 @@ const (
 // included: the caller keeps Info().PresentedSamples - round(t*SampleRate) samples
 // per channel.
 //
-// Noise substitution caveat: AAC perceptual noise substitution (PNS) draws its
-// noise from a generator that runs across the whole stream, and a seek cannot
-// reconstruct that state. On a stream that uses PNS (go-aac's encoder emits it by
-// default on noisy material, ffmpeg's native encoder does too), the output after
-// a seek therefore differs sample for sample from a linear decode in the
-// noise-substituted bands for the rest of the stream. Sample position and length
-// are still exact, the output is identical for the same target on every run, and
-// measured on noisy go-aac encodes the per-frame energy stays within 0.1 dB of
-// the linear decode with a correlation of at least 0.96. A stream with no PNS
-// band is bit-exact after a seek, and so is a seek to one of the first
-// access units.
+// After a seek the output is exactly what a linear read of the same Decoder has
+// from that position on, PNS included, as long as no access unit before it is
+// damaged. A linear read stops at a damaged unit; a seek passes over it, unless
+// it is the unit right before the target, whose error the next read returns.
+// After a damaged unit the PNS noise differs from what the undamaged stream
+// would give.
+//
+// PNS draws its noise from a generator that runs across the whole stream, so a
+// seek has to read from the source and parse every access unit between the
+// current position and the target. Seeking back past the unit last read starts
+// again from the beginning of the stream. Measured per hour of 48 kHz audio at 32
+// to 128 kbit/s, that takes 0.3 to 0.9 s on an i7-1260P and 0.9 to 2.4 s on a
+// Raspberry Pi 5. The work runs inside the next Read or WriteTo and cannot be
+// interrupted. Three consequences:
+//
+//   - A crafted file can make a seek cost as much as decoding everything before
+//     the target, up to a little over 1 ms per access unit on the i7.
+//     Info().FrameCount bounds that work; the file size does not, since access
+//     units can share bytes.
+//   - A source backed by a network fetches every byte before the target.
+//   - Reading windows that overlap by seeking back for each one starts over every
+//     time. Keep the overlap from the previous window instead.
 //
 // A Decoder is not safe for concurrent use.
 type Decoder struct {
 	rd         *m4a.Reader
 	fd         *aacpcm.FrameDecoder
-	frameCount int    // access units in the track, for SeekSample's range check
+	frameCount int    // access units in the track
 	stride     int    // bytes per interleaved sample frame: channels*2, from the ASC
 	au         []byte // reused access-unit buffer, len <= maxAccessUnit
-	pcm        []byte // reused decoded frame
+	pcm        []byte // output of access unit next-1, when first < next
 	pending    []byte // unread window into pcm
-	discard    int64  // decoded samples per channel still to drop
-	next       int    // index of the next access unit to decode, for error messages
 	err        error  // latched terminal error, cleared by a successful seek
+
+	// Codec position. Access units [0, next) have gone through fd, each once and
+	// in stream order. first is the earliest unit whose exact output is still
+	// available without starting over: next-1 while pcm holds that unit, next when
+	// only the state after it is exact, next+seekPreRoll after a skip.
+	next, first int
+
+	// Output position. The next output starts skip samples per channel into access
+	// unit target. A seek sets only these, and fill does the work, so seeks with no
+	// read between them cost nothing.
+	target int
+	skip   int64
 }
 
 // NewSeekableDecoder opens an MP4/M4A file and returns a Decoder together with
@@ -115,8 +139,8 @@ func NewSeekableDecoder(r io.ReadSeeker, opts ...m4a.ReaderOption) (*Decoder, m4
 func (d *Decoder) Info() m4a.Info { return d.rd.Info() }
 
 // Read implements io.Reader. It returns the PCM bytes in order, split anywhere,
-// and io.EOF at the end of the track. A decode error is latched: Read returns it
-// again until a successful SeekSample or SeekTime.
+// and io.EOF at the end of the track. An error is latched: Read returns it again
+// until a successful SeekSample or SeekTime.
 func (d *Decoder) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -158,76 +182,143 @@ func (d *Decoder) WriteTo(w io.Writer) (int64, error) {
 	}
 }
 
-// fill decodes access units until pending holds output, or returns the latched
-// error or io.EOF.
+// fill runs the codec until pending holds output, or returns the latched error
+// or io.EOF.
 func (d *Decoder) fill() error {
 	for len(d.pending) == 0 {
 		if d.err != nil {
 			return d.err
 		}
-		if err := d.decodeNext(); err != nil {
-			return err
+		var err error
+		switch {
+		case d.target < d.first:
+			err = d.rewind()
+		case d.next < d.target-seekPreRoll:
+			err = d.skipNext()
+		case d.next <= d.target:
+			err = d.decodeNext()
+		default: // next == target+1: pcm holds the target
+			d.pending = d.pcm[int(d.skip)*d.stride:]
+			d.target, d.skip = d.next, 0
+		}
+		if errors.Is(err, io.EOF) {
+			return io.EOF // not latched: a later Read gets here again
+		}
+		if err != nil {
+			return d.fail(err)
 		}
 	}
 	return nil
 }
 
-// readAU reads the next access unit into d.au and returns its length. It
-// returns io.EOF at the end of the track without latching.
-func (d *Decoder) readAU() (int, error) {
-	n, err := d.rd.ReadFrameInto(d.au[:min(cap(d.au), maxAccessUnit)])
-	if errors.Is(err, io.ErrShortBuffer) {
-		if n > maxAccessUnit {
-			return 0, d.fail(fmt.Errorf("go-m4a/aacm4a: access unit %d of %d bytes exceeds %d: %w",
-				d.next, n, maxAccessUnit, m4a.ErrUnsupported))
-		}
-		// Grow geometrically so a VBR stream does not reallocate at every new
-		// high-water mark.
-		d.au = make([]byte, min(max(n, 2*cap(d.au)), maxAccessUnit))
-		n, err = d.rd.ReadFrameInto(d.au)
+// rewind takes the codec back to the start of the stream.
+func (d *Decoder) rewind() error {
+	if err := d.fd.Reset(); err != nil {
+		return wrapDecodeErr(0, err)
 	}
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return 0, io.EOF
-		}
-		return 0, d.fail(err)
+	d.next, d.first = 0, 0
+	return nil
+}
+
+// nextSize returns the size of access unit next, or io.EOF at the end of the
+// track. It does no I/O, so any other error is a verdict on the unit and not a
+// failed read, and skipNext may step over it.
+func (d *Decoder) nextSize() (int, error) {
+	if d.next >= d.frameCount {
+		return 0, io.EOF
+	}
+	// The Reader is not at next after a refused unit or a SeekTime.
+	if err := d.rd.SeekSample(d.next); err != nil {
+		return 0, err
+	}
+	n, err := d.rd.ReadFrameInto(nil)
+	switch {
+	case !errors.Is(err, io.ErrShortBuffer):
+		return 0, err
+	case n > maxAccessUnit:
+		return 0, fmt.Errorf("go-m4a/aacm4a: access unit %d of %d bytes exceeds %d: %w",
+			d.next, n, maxAccessUnit, m4a.ErrUnsupported)
 	}
 	return n, nil
 }
 
-// decodeNext decodes one access unit. It leaves pending empty when the unit is
-// consumed by the discard count, and the caller loops.
+// readAU reads access unit next, n bytes long, into the reused buffer. It fails
+// only when the source does.
+func (d *Decoder) readAU(n int) ([]byte, error) {
+	if cap(d.au) < n {
+		// Grow geometrically so a VBR stream does not reallocate at every new
+		// high-water mark.
+		d.au = make([]byte, min(max(n, 2*cap(d.au)), maxAccessUnit))
+	}
+	au := d.au[:n]
+	_, err := d.rd.ReadFrameInto(au)
+	return au, err
+}
+
+// skipNext takes the codec past access unit next without decoding it. A unit the
+// container refuses or the codec rejects leaves the codec state as it was and is
+// stepped over; only a failed read of the source is an error.
+func (d *Decoder) skipNext() error {
+	if n, err := d.nextSize(); err == nil {
+		au, err := d.readAU(n)
+		if err != nil {
+			return err
+		}
+		// Reset where decodeNext does, or the output would not match a linear read.
+		if err := d.fd.SkipFrame(au); errors.Is(err, aacpcm.ErrNoAudioElement) {
+			if err := d.fd.Reset(); err != nil {
+				return wrapDecodeErr(d.next, err)
+			}
+		}
+	}
+	d.next++
+	d.first = d.next + seekPreRoll
+	return nil
+}
+
+// decodeNext decodes access unit next into pcm, as silence when it has no audio
+// element. On an error the codec, pcm and next stay as they were.
 func (d *Decoder) decodeNext() error {
-	n, err := d.readAU()
+	n, err := d.nextSize()
 	if err != nil {
 		return err
 	}
-	out, samples, err := d.fd.DecodeFrame(d.pcm[:0], d.au[:n])
+	au, err := d.readAU(n)
 	if err != nil {
-		return d.fail(wrapDecodeErr(d.next, err))
+		return err
+	}
+	out, _, err := d.fd.DecodeFrame(d.pcm[:0], au)
+	if errors.Is(err, aacpcm.ErrNoAudioElement) { // it also matches ErrCorruptStream
+		if err = d.fd.Reset(); err == nil {
+			size := aac.FrameSize * d.stride
+			out = slices.Grow(d.pcm[:0], size)[:size]
+			clear(out)
+		}
+	}
+	if err != nil {
+		return wrapDecodeErr(d.next, err)
 	}
 	d.pcm = out
 	d.next++
-	if d.discard >= int64(samples) {
-		d.discard -= int64(samples)
-		return nil
-	}
-	d.pending = out[int(d.discard)*d.stride:]
-	d.discard = 0
+	// Right after a skip pcm lacks the overlap, and first stays at next.
+	d.first = max(d.first, d.next-1)
 	return nil
 }
 
 // SeekSample positions the output at the start of access unit sample's decoded
-// PCM, byte sample*1024*stride of NewDecoder's output, where sample is in
-// [0, Info().FrameCount). Any other value returns an error wrapping
-// m4a.ErrOutOfRange and changes nothing. The seek is lazy: the pre-roll units
-// are decoded by the next Read, and a decode error in one of them surfaces
-// there. A successful seek clears a latched decode error.
+// PCM, byte sample*1024*stride of this Decoder's linear output, where sample is
+// in [0, Info().FrameCount). Any other value returns an error wrapping
+// m4a.ErrOutOfRange and changes nothing. The seek is lazy: the next read does the
+// work the type documentation describes. That read returns an error in the target
+// or in the unit before it, and any failed read of the source; decode errors and
+// units the container refuses further back are passed over. A successful seek
+// clears a latched error.
 func (d *Decoder) SeekSample(sample int) error {
 	if sample < 0 || sample >= d.frameCount {
 		return fmt.Errorf("go-m4a/aacm4a: seek to sample %d, track has %d: %w", sample, d.frameCount, m4a.ErrOutOfRange)
 	}
-	return d.restart(sample, 0, seekPreRoll)
+	d.seek(sample, 0)
+	return nil
 }
 
 // SeekTime positions the output at presentation time t, as m4a.Reader.SeekTime
@@ -249,35 +340,20 @@ func (d *Decoder) SeekTime(t time.Duration) error {
 		return d.fail(fmt.Errorf("go-m4a/aacm4a: seek time %v lands %d samples into access unit %d, which decodes to %d: %w",
 			t, skip, idx, aac.FrameSize, m4a.ErrUnsupported))
 	}
-	return d.restart(idx, skip, seekPreRoll)
+	d.seek(idx, skip)
+	return nil
 }
 
-// restart moves the reader preRoll units before target, resets the codec and
-// records the samples to drop. It overwrites every piece of cursor state, so the
-// output after it depends only on the file and the target.
-func (d *Decoder) restart(target int, skip int64, preRoll int) error {
-	// Clear first: if a later step latches an error, no stale output from before
-	// the seek may survive it.
-	d.pending = nil
-	d.discard = 0
-	d.err = nil
-	start := max(0, target-preRoll)
-	if err := d.rd.SeekSample(start); err != nil {
-		return d.fail(err)
-	}
-	if err := d.fd.Reset(); err != nil {
-		return d.fail(wrapDecodeErr(start, err))
-	}
-	d.next = start
-	d.discard = int64(target-start)*aac.FrameSize + skip
-	return nil
+// seek records where the output goes on. Dropping a latched error is safe: a
+// failed unit leaves next and first describing the codec as it is.
+func (d *Decoder) seek(target int, skip int64) {
+	d.target, d.skip = target, skip
+	d.pending, d.err = nil, nil
 }
 
 // fail latches err, drops any pending output and returns err.
 func (d *Decoder) fail(err error) error {
-	d.pending = nil
-	d.discard = 0
-	d.err = err
+	d.pending, d.err = nil, err
 	return err
 }
 

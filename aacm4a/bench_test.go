@@ -3,6 +3,8 @@
 package aacm4a
 
 import (
+	"io"
+	"slices"
 	"testing"
 
 	aacpcm "github.com/tphakala/go-aac/pcm"
@@ -94,6 +96,28 @@ func BenchmarkEncodeInterleaved(b *testing.B) {
 		var ws testutil.WriteSeeker
 		if err := EncodeInterleaved(&ws, cfg, pcm); err != nil {
 			b.Fatalf("EncodeInterleaved: %v", err)
+		}
+	}
+}
+
+// BenchmarkSeekableDecoderSeek measures a seek to the end of ten minutes of
+// 64 kbit/s stereo, which skips through every access unit before it. The seek to
+// the start comes first because the decoder still holds the last unit.
+func BenchmarkSeekableDecoderSeek(b *testing.B) {
+	const units = 28125 // of 1024 samples at 48 kHz: 10 minutes
+	f := pnsFixture(b, 48000, 2, 64000)
+	aus := slices.Repeat(f.aus, units/len(f.aus)+1)[:units]
+	d, _ := newSeekable(b, f.remux(b, aus))
+	buf := make([]byte, frameBytes(&f))
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, target := range []int{0, units - 1} {
+			if err := d.SeekSample(target); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := io.ReadFull(d, buf); err != nil {
+				b.Fatal(err)
+			}
 		}
 	}
 }
