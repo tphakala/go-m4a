@@ -111,6 +111,7 @@ func TestFLACStreamInfoCopiesBytes(t *testing.T) {
 
 // TestFLACCloseWithoutStreamInfo confirms Close fails clearly when a deferred FLAC
 // track never got SetSTREAMINFO, rather than writing a malformed dfLa.
+// TestCloseRefusalKeepsWriterUsable covers supplying the block afterwards.
 func TestFLACCloseWithoutStreamInfo(t *testing.T) {
 	t.Parallel()
 	ws := &testutil.WriteSeeker{}

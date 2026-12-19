@@ -36,8 +36,9 @@ func ascFor(t *testing.T, rate, channels int) []byte {
 }
 
 // flacStreamInfo builds a STREAMINFO block declaring the given rate and channel
-// count. The writer copies it into dfLa verbatim and never parses it, but the
-// reader now recovers a FLAC track's sample rate from this block (resolveFormat),
+// count at 16 bits per sample. The writer checks those fields and copies the block
+// into dfLa verbatim, and the reader recovers a FLAC track's sample rate from it
+// (resolveFormat),
 // so the rate a fixture encodes here is what a read-back reports. It carries the
 // real rate for that reason, and because a conforming decoder takes the
 // authoritative rate from STREAMINFO regardless.
@@ -51,6 +52,15 @@ func flacStreamInfo(rate, channels int) []byte {
 	si[10] = byte(rate >> 12)
 	si[11] = byte(rate >> 4)
 	si[12] = byte(rate<<4) | byte((channels-1)<<1)
+	si[13] = 15 << 4 // 16 bits per sample, stored minus 1
+	return si
+}
+
+// flacStreamInfoDepth is a 44100 Hz mono STREAMINFO with the given bits per sample.
+func flacStreamInfoDepth(bits int) []byte {
+	si := flacStreamInfo(44100, 1)
+	si[12] |= byte((bits - 1) >> 4)
+	si[13] = byte((bits - 1) << 4)
 	return si
 }
 

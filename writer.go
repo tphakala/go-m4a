@@ -91,6 +91,11 @@ const maxFLACSampleRate = 0xFFFFF
 // package; only FLAC accepts up to this.
 const maxFLACChannels = 8
 
+// minFLACBitsPerSample is the smallest bit depth FLAC allows (RFC 9639 section
+// 8.2). The STREAMINFO field is 5 bits storing the depth minus 1, so a block whose
+// field was never filled in declares 1 bit, which decoders refuse.
+const minFLACBitsPerSample = 4
+
 // maxFrames caps the number of access units per file so the moov sample tables
 // and their enclosing box sizes cannot overflow the 32-bit box size field. At
 // this bound the stsz box alone is about 2 GiB, well under the 4 GiB ceiling,
@@ -163,7 +168,8 @@ type WriterConfig struct {
 	// with Writer.SetSTREAMINFO, before Close, which is what lets an encoder stream
 	// frames first and provide the finalized block (with its measured frame sizes
 	// and MD5) at the end. Whether given here or later, a CodecFLAC track must have
-	// a 34-byte block by Close, which errors otherwise.
+	// a 34-byte block by Close, which errors otherwise. The block must declare a bit
+	// depth of at least 4, the FLAC minimum.
 	//
 	// Deferral is a non-fragmented Writer feature. The fragmented path writes the dfLa
 	// into the init segment up front (InitSegment) and has no Close or SetSTREAMINFO
@@ -173,8 +179,9 @@ type WriterConfig struct {
 
 	// EncoderDelay is the number of leading priming samples to trim with an edit
 	// list. Zero uses the codec's default priming (DefaultEncoderDelay, 1024, for
-	// AAC-LC; the resolved OpusPreSkip, default 312, for Opus; 0 for FLAC); NoEdit
-	// writes no edit list at all; a positive value trims exactly that many samples.
+	// AAC-LC; the resolved OpusPreSkip, default 312, for Opus; 0 for FLAC, which
+	// then gets no edit list unless MediaLength cuts the media short); NoEdit writes
+	// no edit list at all; a positive value trims exactly that many samples.
 	// Writer.Close refuses a value other than the codec's default that exceeds the
 	// media written, with an error wrapping ErrOutOfRange. The fragmented writers
 	// cannot check it, because the init segment precedes the media: such a stream
@@ -236,8 +243,8 @@ type Writer struct {
 	sizes []uint32 // per-access-unit byte lengths, in write order (for stsz)
 
 	// State machine. writeErr latches a failed WriteFrame so the sample table
-	// can never disagree with the bytes on disk; closed is set once Close is
-	// called (rejecting further WriteFrame); finalized is set only after moov is
+	// can never disagree with the bytes on disk; closed is set once Close starts
+	// finalizing (rejecting further WriteFrame); finalized is set only after moov is
 	// written, so a Close whose finalize step fails transiently can be retried.
 	writeErr  error
 	closed    bool
@@ -346,7 +353,7 @@ func newTrackMeta(cfg WriterConfig) trackMeta {
 // per-sample duration. It works for AAC-LC, whose every AU is 1024 samples. For
 // Opus and FLAC, whose frames vary in duration, it returns an error directing the
 // caller to WriteFrameDuration. It rejects a nil or empty access unit, and any
-// call after Close.
+// call once Close has begun finalizing the file.
 func (w *Writer) WriteFrame(au []byte) error {
 	if w.defaultDuration == 0 {
 		// Opus and FLAC frames vary in duration, so there is no fixed value
@@ -361,7 +368,7 @@ func (w *Writer) WriteFrame(au []byte) error {
 // table. sampleDuration is the number of samples per channel the access unit
 // decodes to: 1024 for an AAC-LC AU, the packet's 48 kHz sample count for Opus, or
 // the block size for FLAC. It rejects a nil or empty access unit, a zero duration,
-// and any call after Close.
+// and any call once Close has begun finalizing the file.
 func (w *Writer) WriteFrameDuration(au []byte, sampleDuration uint32) error {
 	if w.writeErr != nil {
 		return w.writeErr
@@ -416,9 +423,10 @@ func (w *Writer) WriteFrameDuration(au []byte, sampleDuration uint32) error {
 //
 // It copies the bytes, so a later mutation of streamInfo by the caller cannot
 // change the box. It returns an error if the writer is not FLAC, if streamInfo is
-// not exactly flacStreamInfoLen bytes or disagrees with the configured sample rate or
-// channel count (an all-zero block always does), or if the writer is already closed
-// (ErrClosed), the last so a block set after finalize cannot be silently ignored.
+// not exactly flacStreamInfoLen bytes, disagrees with the configured sample rate or
+// channel count (an all-zero block always does) or declares a bit depth below the
+// FLAC minimum of 4, or if the writer is already closed (ErrClosed), the last so a
+// block set after finalize cannot be silently ignored.
 func (w *Writer) SetSTREAMINFO(streamInfo []byte) error {
 	if w.writeErr != nil {
 		return w.writeErr
@@ -441,14 +449,19 @@ func (w *Writer) SetSTREAMINFO(streamInfo []byte) error {
 
 // Close finalizes the file: it patches the streamed mdat largesize, seeks past
 // the payload, and writes the moov metadata (mvhd, trak with tkhd, optional
-// edts/elst, and mdia down to the sample tables). It reports an error if no
-// frames were written, if a FLAC track has no STREAMINFO, if the edit list would
-// end past the media written (an EncoderDelay longer than the media, the codec's
-// default exempt, or an EncoderDelay plus MediaLength beyond it; both wrap
-// ErrOutOfRange), or if a write fails. After a successful Close a second call
-// returns ErrClosed. Only a Close that fails on a transient Seek or Write can be
-// retried (WriteFrame stays rejected in between); a Close after a failed
-// WriteFrame returns that latched error and writes nothing.
+// edts/elst, and mdia down to the sample tables).
+//
+// Close refuses to start, and writes nothing, if no frames were written, if a FLAC
+// track has no STREAMINFO, or if the edit list would end past the media written (an
+// EncoderDelay longer than the media, the codec's default exempt, or an
+// EncoderDelay plus MediaLength beyond it; both wrap ErrOutOfRange). The writer
+// stays open after a refusal, so the caller can supply what is missing, with
+// SetSTREAMINFO or more frames, and call Close again.
+//
+// Once it starts, the writer accepts no more frames. A Close that then fails on a
+// transient Seek or Write can be retried, and after a successful one a second call
+// returns ErrClosed. A Close after a failed WriteFrame returns that latched error
+// and writes nothing.
 func (w *Writer) Close() error {
 	if w.finalized {
 		return ErrClosed // already finalized; a second Close is a no-op error
@@ -456,11 +469,6 @@ func (w *Writer) Close() error {
 	if w.writeErr != nil {
 		return w.writeErr // a prior WriteFrame failed; the file is incomplete
 	}
-	// Mark closed so any further WriteFrame is rejected, even if a transient
-	// finalize failure below leaves the file unfinished. finalized is set only
-	// on success, so the caller may retry Close after a transient Seek/Write
-	// error without WriteFrame being able to append in between.
-	w.closed = true
 	if len(w.sizes) == 0 {
 		return errors.New("go-m4a: Close: no frames written")
 	}
@@ -490,6 +498,10 @@ func (w *Writer) Close() error {
 		return fmt.Errorf("go-m4a: Close: media length of %d samples after the %d-sample encoder delay exceeds the %d samples of media written: %w",
 			w.mediaLength, delay, media, ErrOutOfRange)
 	}
+
+	// Every check has passed and nothing has been written yet. From here the stream
+	// position moves, so reject further frames even if a step below fails.
+	w.closed = true
 
 	// Overwrite the 8-byte mdat largesize in place: header size + payload.
 	largesize := uint64(box.MdatHeaderSize) + uint64(w.totalPayload)
@@ -523,16 +535,16 @@ type moovSpec struct {
 	// assemble itself, because its contents are exactly what the two paths differ on.
 	stbl []byte
 
-	// mediaDuration is the mdhd duration; presentationDuration is the tkhd and mvhd
-	// duration. Both are zero for an init segment, whose timeline the fragments carry.
-	mediaDuration        uint64
-	presentationDuration uint64
+	// mediaDuration is the mdhd duration. presentedDuration is what is left of the
+	// media once the priming is skipped and the length cut: the tkhd and mvhd
+	// duration and the edit list's segment_duration. Both are zero for an init
+	// segment, whose timeline the fragments carry.
+	mediaDuration     uint64
+	presentedDuration uint64
 
-	// editList requests an edts/elst with these segment_duration and media_time
-	// values; when it is false, no edit list is emitted at all.
-	editList        bool
-	segmentDuration uint64
-	mediaTime       int64
+	// mediaTime is where the presented audio starts in the media: the edit list's
+	// media_time, the priming to skip.
+	mediaTime int64
 
 	// fragmented appends the mvex/trex that declares the movie fragmented, using
 	// the track's default sample duration. Only the init segment sets it.
@@ -563,14 +575,19 @@ func (m *trackMeta) buildMoovFrom(spec moovSpec) []byte {
 
 	// trak: track header, optional edit list, media. Order is tkhd, edts, mdia.
 	var trak []byte
-	trak = box.AppendTkhd(trak, fragmentTrackID, spec.presentationDuration)
-	if spec.editList {
-		trak = box.AppendEdts(trak, box.AppendElst(nil, spec.segmentDuration, spec.mediaTime))
+	trak = box.AppendTkhd(trak, fragmentTrackID, spec.presentedDuration)
+	// Write an edit list only when it presents something other than the whole media.
+	// NoEdit, and a codec without priming (FLAC) left at its defaults, get none. On an
+	// init segment this matters beyond the saved bytes: an entry with media_time 0 and
+	// segment_duration 0 is a null edit, which a player reading segment_duration
+	// literally can take as "present nothing".
+	if spec.mediaTime != 0 || spec.presentedDuration != spec.mediaDuration {
+		trak = box.AppendEdts(trak, box.AppendElst(nil, spec.presentedDuration, spec.mediaTime))
 	}
 	trak = box.AppendMdia(trak, mdia)
 
 	// moov: movie header, the single track, then the fragment declaration if any.
-	moov := box.AppendMvhd(nil, m.timescale, spec.presentationDuration)
+	moov := box.AppendMvhd(nil, m.timescale, spec.presentedDuration)
 	moov = box.AppendTrak(moov, trak)
 	if spec.fragmented {
 		// mvex/trex declares the movie fragmented. default_sample_duration is the
@@ -590,25 +607,13 @@ func (w *Writer) buildMoov() []byte {
 	frameCount := uint32(len(w.sizes))
 	mediaDuration := w.mediaDuration()
 
-	editList := w.encoderDelay != NoEdit
-	presentationDuration := mediaDuration
-	var segmentDuration uint64
-	var mediaTime int64
-	if editList {
-		delay := w.resolveDelay(w.encoderDelay)
-		mediaTime = int64(delay)
-		if w.mediaLength > 0 {
-			segmentDuration = uint64(w.mediaLength)
-		} else {
-			// Post-priming samples. Clamp at zero so a default delay larger than the
-			// media (Close refuses any other) never wraps the unsigned field.
-			presented := int64(mediaDuration) - int64(delay)
-			if presented < 0 {
-				presented = 0
-			}
-			segmentDuration = uint64(presented)
-		}
-		presentationDuration = segmentDuration
+	// What is presented is MediaLength samples, or everything after the priming.
+	// Clamp at zero so a default delay larger than the media (Close refuses any
+	// other) never wraps the unsigned value.
+	delay := w.resolveDelay(w.encoderDelay)
+	presented := uint64(w.mediaLength)
+	if presented == 0 {
+		presented = mediaDuration - min(uint64(delay), mediaDuration)
 	}
 
 	// stbl: sample description, timing, and location tables. The single chunk
@@ -632,12 +637,10 @@ func (w *Writer) buildMoov() []byte {
 	stbl = box.AppendStco(stbl, []uint32{uint32(w.payloadStart)})
 
 	return w.buildMoovFrom(moovSpec{
-		stbl:                 stbl,
-		mediaDuration:        mediaDuration,
-		presentationDuration: presentationDuration,
-		editList:             editList,
-		segmentDuration:      segmentDuration,
-		mediaTime:            mediaTime,
+		stbl:              stbl,
+		mediaDuration:     mediaDuration,
+		presentedDuration: presented,
+		mediaTime:         int64(delay),
 	})
 }
 
@@ -844,11 +847,12 @@ func validateFLACConfig(cfg WriterConfig) error {
 
 // validateFlacStreamInfo cross-checks a FLAC STREAMINFO block against the sample
 // rate and channel count configured on the writer, so a caller cannot ship a dfLa
-// that disagrees with its sample entry and media timescale. It is a no-op for a block
-// of any length other than the fixed flacStreamInfoLen: length is validated at the
-// call sites, and an empty block is the deferred form. An all-zero block declares a
-// rate of 0, which never matches the required positive config rate, so it is rejected
-// like any other mismatch.
+// that disagrees with its sample entry and media timescale, and checks that the bit
+// depth is one FLAC allows, since a decoder refuses the file otherwise. It is a no-op
+// for a block of any length other than the fixed flacStreamInfoLen: length is
+// validated at the call sites, and an empty block is the deferred form. An all-zero
+// block declares a rate of 0, which never matches the required positive config rate,
+// so it is rejected like any other mismatch.
 //
 // Its messages are intentionally NOT "go-m4a:"-prefixed: both callers wrap them with
 // the package prefix (SetSTREAMINFO adds its own context too), so a new caller must
@@ -862,6 +866,10 @@ func validateFlacStreamInfo(streamInfo []byte, channels, sampleRate int) error {
 	}
 	if siChannels := box.STREAMINFOChannels(streamInfo); siChannels != channels {
 		return fmt.Errorf("FLAC STREAMINFO channel count %d disagrees with configured %d", siChannels, channels)
+	}
+	// Only the lower bound needs a check: the field cannot hold more than 32.
+	if bps := box.STREAMINFOBitsPerSample(streamInfo); bps < minFLACBitsPerSample {
+		return fmt.Errorf("FLAC STREAMINFO bit depth %d is below the FLAC minimum of %d", bps, minFLACBitsPerSample)
 	}
 	return nil
 }

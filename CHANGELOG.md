@@ -15,12 +15,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Writer.Close` returns an error wrapping `ErrOutOfRange` when the edit list would end past the media written, instead of writing an edit list that runs past the end of the track: when `WriterConfig.EncoderDelay` exceeds the media (the codec's default delay is exempt, so a clip shorter than its priming can still be written), or when `EncoderDelay` plus `WriterConfig.MediaLength` does.
 - `NewWriter` rejects a `WriterConfig` that sets `MediaLength` together with `EncoderDelay: NoEdit`. The length was ignored, because it is stored only in the edit list that `NoEdit` omits.
 - `NewWriter` and `Writer.SetSTREAMINFO` reject an all-zero FLAC STREAMINFO. It was accepted as a placeholder, and a file closed without replacing it could not be decoded. To supply the block later, leave `WriterConfig.STREAMINFO` empty.
+- `NewWriter`, `Writer.SetSTREAMINFO`, `InitSegment`, `NewFragmentWriter` and `FragmentWriter.Reset` reject a FLAC STREAMINFO that declares fewer than 4 bits per sample, the FLAC minimum. A block with the bit depth left unset was written, and the file could not be decoded.
+- `Writer` writes no edit list for FLAC unless `EncoderDelay` or `MediaLength` trims something, as the fragmented writers already did. Before, it wrote one that presented the whole track unless the caller passed `NoEdit`. What `Reader` reports is unchanged.
 - `ErrOutOfRange` now also covers these `Writer.Close` refusals, and its message is now "go-m4a: out of range".
 - `aacm4a.EncodeInterleaved` and `flacm4a.EncodeInterleaved` return an error for empty PCM and write nothing. Before, `aacm4a` wrote a file of one priming frame that presents nothing, and `flacm4a` failed at `Close` after writing the file header.
 - The bridges now build against go-flac v1.5.0 and go-opus v1.5.0, and `github.com/tphakala/simd` moves to v1.19.0. Encoded output is unchanged.
 
 ### Fixed
 
+- `Writer.Close` closed the writer before checking that it could finish the file, so after "call SetSTREAMINFO before Close" `SetSTREAMINFO` returned `ErrClosed` and the written frames were lost. A `Close` refused for a missing STREAMINFO, no frames, or an edit past the media now leaves the writer open, and it can be called again once that is corrected.
 - For an Opus file without an edit list whose media timescale is not 48000, `Info.Duration` and `Reader.SeekTime` took the 48 kHz pre-skip as media ticks and trimmed the wrong length. The pre-skip is now converted, rounding up to a whole tick.
 - `Info.EncoderDelay` reported raw ticks for an edit list in a file with no media timescale (an `mdhd` timescale of 0, or no `mdhd`). It now reads 0, as `Info.Duration` already did.
 - A FLAC track's `fLaC` sample entry declared a `samplesize` of 16 at every bit depth. It now carries the bits per sample from STREAMINFO, as the FLAC in ISOBMFF encapsulation requires and ffmpeg writes, in `Writer` output and in `InitSegment`. Output for 16-bit FLAC, AAC-LC and Opus is unchanged.

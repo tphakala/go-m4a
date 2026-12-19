@@ -109,9 +109,6 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 		Codec:      m4a.CodecFLAC,
 		SampleRate: cfg.SampleRate,
 		Channels:   cfg.Channels,
-		// FLAC frames decode to exactly the input samples with no priming, so there
-		// is nothing to trim: omit the edit list.
-		EncoderDelay: m4a.NoEdit,
 	})
 	if err != nil {
 		return err

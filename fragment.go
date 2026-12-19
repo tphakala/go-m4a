@@ -78,11 +78,11 @@ const (
 // The encoder priming is trimmed with an edit list, as in the non-fragmented
 // writer: EncoderDelay zero selects the codec's default priming, a positive value
 // trims exactly that many samples, and NoEdit omits the edit list entirely. A
-// codec with no priming at all (FLAC) also gets no edit list, since there would be
-// nothing to trim. The entry uses segment_duration 0, the open-ended form used by
-// fragmented-MP4 packagers for a track whose duration is not yet known; it is a
-// de-facto convention rather than a normative rule, and ffmpeg's HLS fMP4 packager
-// emits exactly the same (0, 0) shape.
+// codec with no priming at all (FLAC) also gets no edit list when EncoderDelay is
+// zero, since there would be nothing to trim. The entry uses segment_duration 0,
+// the open-ended form used by fragmented-MP4 packagers for a track whose duration
+// is not yet known; it is a de-facto convention rather than a normative rule, and
+// ffmpeg's HLS fMP4 packager writes the same segment_duration.
 //
 // Note that ffmpeg's HLS fMP4 packager writes an edit list that trims nothing
 // (media_time 0), and its plain fragmented path (-movflags +empty_moov) writes no
@@ -112,29 +112,15 @@ func InitSegment(cfg WriterConfig) ([]byte, error) {
 	stbl = box.AppendStsz(stbl, nil)
 	stbl = box.AppendStco(stbl, nil)
 
-	// A zero trim means there is nothing to present differently from the media, so
-	// emit no edit list at all. That covers both NoEdit and a codec without priming
-	// (FLAC), and it matters: an entry with media_time 0 and segment_duration 0 is a
-	// null edit, which a player reading segment_duration literally can take as
-	// "present nothing". flacm4a suppresses the edit list on the non-fragmented path
-	// for the same reason. When there is a trim, segment_duration stays 0: the
-	// open-ended edit presents the track from media_time to its end, whenever that
-	// turns out to be.
-	editList := false
-	var mediaTime int64
-	if delay := meta.resolveDelay(cfg.EncoderDelay); delay != 0 {
-		editList = true
-		mediaTime = int64(delay)
-	}
-
 	// Every duration in the init segment is zero: the length of a live stream is not
-	// known when it starts, and the fragments carry the timeline themselves. The
+	// known when it starts, and the fragments carry the timeline themselves. A
+	// segment_duration of 0 in the edit list is the open-ended form: it presents the
+	// track from media_time to its end, whenever that turns out to be. The
 	// trak/mdia/minf skeleton, and the mvex that declares the movie fragmented, are
 	// assembled by buildMoovFrom, the same builder the non-fragmented Writer uses.
 	return meta.buildMoovFrom(moovSpec{
 		stbl:       stbl,
-		editList:   editList,
-		mediaTime:  mediaTime,
+		mediaTime:  int64(meta.resolveDelay(cfg.EncoderDelay)),
 		fragmented: true,
 		prefix:     out,
 	}), nil
