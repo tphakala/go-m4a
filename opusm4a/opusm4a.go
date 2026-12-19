@@ -52,7 +52,8 @@ const maxSamplesPerChannel = 120 * opusRate / 1000 // 5760
 // maxOpusChannels is the most channels this bridge decodes, counted twice: the
 // output channels, and the channels the file's streams decode to (the stream count
 // plus the coupled count). RFC 7845 section 5.1.1.2 defines mapping family 1 for 1 to
-// 8 channels, and none of its layouts decodes more channels than it outputs.
+// 8 channels, and the layouts libopus writes for it decode as many channels as they
+// output.
 //
 // Family 255 allows up to 255 of each, and both need the cap. A mapping table can
 // route one stream to every output, so a two-byte packet would expand to 120 ms of
