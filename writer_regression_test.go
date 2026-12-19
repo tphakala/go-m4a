@@ -11,12 +11,12 @@ import (
 	"github.com/tphakala/go-m4a/internal/testutil"
 )
 
-// errInjectedWrite and errInjectedSeek are the sentinels the failing
+// errInjectedWrite and errInjectedClose are the sentinels the failing
 // io.WriteSeekers below return, so a test can match the exact injected failure
 // through the Writer's wrapping.
 var (
 	errInjectedWrite = errors.New("injected write failure")
-	errInjectedSeek  = errors.New("injected seek failure")
+	errInjectedClose = errors.New("injected failure while finalizing")
 )
 
 // failWS is an in-memory io.WriteSeeker whose Write returns errInjectedWrite once
@@ -36,21 +36,36 @@ func (f *failWS) Write(p []byte) (int, error) {
 	return f.WriteSeeker.Write(p)
 }
 
-// seekFailWS is an in-memory io.WriteSeeker whose next Seek fails once when
-// failNextSeek is set, letting a test drive a transient Close failure and then a
-// successful retry.
-type seekFailWS struct {
+// opFailWS is an in-memory io.WriteSeeker that fails one operation once: failIn
+// counts down on every Seek and Write, and the call that takes it to 0 fails. A
+// failing Write stores half its bytes first, as a full disk would.
+type opFailWS struct {
 	testutil.WriteSeeker
 
-	failNextSeek bool
+	failIn int
 }
 
-func (s *seekFailWS) Seek(offset int64, whence int) (int64, error) {
-	if s.failNextSeek {
-		s.failNextSeek = false
-		return 0, errInjectedSeek
+func (o *opFailWS) fails() bool {
+	if o.failIn == 0 {
+		return false
 	}
-	return s.WriteSeeker.Seek(offset, whence)
+	o.failIn--
+	return o.failIn == 0
+}
+
+func (o *opFailWS) Seek(offset int64, whence int) (int64, error) {
+	if o.fails() {
+		return 0, errInjectedClose
+	}
+	return o.WriteSeeker.Seek(offset, whence)
+}
+
+func (o *opFailWS) Write(p []byte) (int, error) {
+	if o.fails() {
+		n, _ := o.WriteSeeker.Write(p[:len(p)/2])
+		return n, errInjectedClose
+	}
+	return o.WriteSeeker.Write(p)
 }
 
 // TestWriterStickyError proves the Writer latches a failed frame write: once a
@@ -104,57 +119,43 @@ func TestWriterDoubleCloseAfterSuccess(t *testing.T) {
 	}
 }
 
-// TestWriterCloseSeekRetry proves a transient Seek failure in Close is
-// recoverable: finalized is not set, so a later Close retries and produces a
-// valid file. The mdat largesize seek fails once, then the retry patches the
-// header and writes moov, and the reparsed file reads back every frame.
-func TestWriterCloseSeekRetry(t *testing.T) {
-	frames := synthFrames(3)
-	s := &seekFailWS{}
-	w, err := NewWriter(s, WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	for i, au := range frames {
-		if err := w.WriteFrame(au); err != nil {
-			t.Fatalf("WriteFrame %d: %v", i, err)
-		}
-	}
+// TestWriterCloseRetry proves a transient failure at any step of finalizing is
+// recoverable: the writer takes nothing more in between, and a later Close writes a
+// valid file that reads back every frame.
+func TestWriterCloseRetry(t *testing.T) {
+	for i, step := range []string{"mdat size seek", "mdat size write", "moov seek", "moov write"} {
+		t.Run(step, func(t *testing.T) {
+			frames := synthFrames(3)
+			ws := &opFailWS{}
+			w, err := NewWriter(ws, WriterConfig{SampleRate: 48000, Channels: 1, ASC: ascMono48k})
+			if err != nil {
+				t.Fatalf("NewWriter: %v", err)
+			}
+			for i, au := range frames {
+				if err := w.WriteFrame(au); err != nil {
+					t.Fatalf("WriteFrame %d: %v", i, err)
+				}
+			}
 
-	s.failNextSeek = true
-	if err := w.Close(); !errors.Is(err, errInjectedSeek) {
-		t.Fatalf("Close with a failing seek = %v, want wrapped errInjectedSeek", err)
-	}
+			ws.failIn = i + 1
+			if err := w.Close(); !errors.Is(err, errInjectedClose) {
+				t.Fatalf("Close = %v, want wrapped errInjectedClose", err)
+			}
 
-	// A Close that has started finalizing may have moved the stream position, so
-	// nothing may be added before the retry.
-	if err := w.WriteFrame(frames[0]); !errors.Is(err, ErrClosed) {
-		t.Errorf("WriteFrame after a Close that failed finalizing = %v, want ErrClosed", err)
-	}
-	if err := w.SetSTREAMINFO(flacStreamInfo(48000, 1)); !errors.Is(err, ErrClosed) {
-		t.Errorf("SetSTREAMINFO after a Close that failed finalizing = %v, want ErrClosed", err)
-	}
+			// A Close that has started finalizing may have moved the stream position,
+			// so nothing may be added before the retry.
+			if err := w.WriteFrame(frames[0]); !errors.Is(err, ErrClosed) {
+				t.Errorf("WriteFrame before the retry = %v, want ErrClosed", err)
+			}
+			if err := w.SetSTREAMINFO(flacStreamInfo(48000, 1)); !errors.Is(err, ErrClosed) {
+				t.Errorf("SetSTREAMINFO before the retry = %v, want ErrClosed", err)
+			}
 
-	// The retry seeks succeed, so Close finalizes cleanly.
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close retry: %v", err)
-	}
-
-	r, err := NewReader(bytes.NewReader(s.Bytes()))
-	if err != nil {
-		t.Fatalf("NewReader on the retried file: %v", err)
-	}
-	if fc := r.Info().FrameCount; fc != len(frames) {
-		t.Errorf("FrameCount = %d, want %d", fc, len(frames))
-	}
-	got := collectFrames(t, r)
-	if len(got) != len(frames) {
-		t.Fatalf("read %d frames, want %d", len(got), len(frames))
-	}
-	for i := range frames {
-		if !bytes.Equal(got[i], frames[i]) {
-			t.Errorf("frame %d = % x, want % x", i, got[i], frames[i])
-		}
+			if err := w.Close(); err != nil {
+				t.Fatalf("Close retry: %v", err)
+			}
+			assertFramesRoundTrip(t, mustReader(t, ws.Bytes()), frames)
+		})
 	}
 }
 
