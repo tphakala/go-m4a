@@ -10,7 +10,7 @@ require (
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
 	github.com/tphakala/go-aac v0.8.0
 	github.com/tphakala/go-flac v1.5.0
-	github.com/tphakala/go-opus v1.5.0
+	github.com/tphakala/go-opus v1.6.0
 )
 
 require (
