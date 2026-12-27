@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `EncodeInterleavedContext` in `aacm4a`, `opusm4a` and `flacm4a`: `EncodeInterleaved` with cancellation. It checks the context once per frame and returns an error wrapping `ctx.Err()`. A canceled `aacm4a` call writes nothing. A canceled `opusm4a` or `flacm4a` call writes nothing if the context was already done, and can leave a partial, unfinalized file otherwise.
+- `aacm4a.Decoder.ReadContext`: `Read` with cancellation, for the first read after a seek, which does the work of the seek. A cancel keeps the work done so far, so a later read goes on from there and the output is unchanged.
+
 ## [0.10.0] - 2026-12-19
 
 ### Added

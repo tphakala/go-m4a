@@ -11,6 +11,7 @@ package aacm4a
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -44,8 +45,20 @@ var aacSampleRates = [...]int{
 // AAC-LC .m4a to w, with an edit list that trims the encoder priming so the file
 // is sample-accurate and gapless. cfg is the same go-aac pcm.Config used for
 // ADTS encoding (SampleRate 44100/48000, BitDepth 16/24/32, Channels 1/2). Empty
-// pcm returns an error and nothing is written to w.
+// pcm returns an error and nothing is written to w. Use EncodeInterleavedContext to
+// be able to cancel.
 func EncodeInterleaved(w io.WriteSeeker, cfg aacpcm.Config, pcm []byte) error {
+	return EncodeInterleavedContext(context.Background(), w, cfg, pcm)
+}
+
+// EncodeInterleavedContext is EncodeInterleaved with cancellation. It checks ctx
+// once per 1024-sample frame, and on cancellation returns an error wrapping
+// ctx.Err(). The whole clip is encoded in memory before the file is written, so a
+// canceled call writes nothing to w. A cancel after the last check is not
+// reported: the file is then complete and the call returns nil.
+//
+// A nil ctx is an error. A bad cfg or pcm is reported even if ctx is done.
+func EncodeInterleavedContext(ctx context.Context, w io.WriteSeeker, cfg aacpcm.Config, pcm []byte) error {
 	// Reject a partial trailing sample up front, with this package's prefix, so
 	// the message names the container bridge rather than the encoder. A zero or
 	// negative stride means cfg itself is invalid; leave that diagnosis to the
@@ -79,10 +92,10 @@ func EncodeInterleaved(w io.WriteSeeker, cfg aacpcm.Config, pcm []byte) error {
 			adts.Grow(n)
 		}
 	}
-	if err := aacpcm.EncodeInterleaved(&adts, cfg, pcm); err != nil {
+	if err := aacpcm.EncodeInterleavedContext(ctx, &adts, cfg, pcm); err != nil {
 		return err
 	}
-	// aacpcm.EncodeInterleaved validated cfg above, so stride is positive here.
+	// aacpcm.EncodeInterleavedContext validated cfg above, so stride is positive here.
 	// Guard explicitly anyway so the division can never panic if go-aac's
 	// validation ever stops rejecting a zero channel count or sub-byte depth.
 	if stride <= 0 {

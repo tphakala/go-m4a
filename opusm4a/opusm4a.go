@@ -19,6 +19,7 @@ package opusm4a
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -96,7 +97,20 @@ type Config struct {
 // silence), encodes each to one Opus packet, and writes an edit list that trims
 // the encoder pre-skip and the trailing padding so a compliant player presents
 // exactly the original audio. Empty pcm returns an error and nothing is written to w.
+// Use EncodeInterleavedContext to be able to cancel.
 func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
+	return EncodeInterleavedContext(context.Background(), w, cfg, pcm)
+}
+
+// EncodeInterleavedContext is EncodeInterleaved with cancellation. It checks ctx
+// before writing anything and before each 20 ms frame, and on cancellation returns
+// an error wrapping ctx.Err(). A call whose ctx is already done writes nothing to w.
+// A later cancel leaves a partial, unfinalized file on w, which the caller should
+// discard. A cancel after the last check is not reported: the file is then complete
+// and the call returns nil.
+//
+// A nil ctx is an error. A bad cfg or pcm is reported even if ctx is done.
+func EncodeInterleavedContext(ctx context.Context, w io.WriteSeeker, cfg Config, pcm []byte) error {
 	// Opus accepts these five input rates; go-opus rejects anything else. The
 	// container timescale stays 48 kHz regardless (set below), so the input rate
 	// affects only the encoder framing and the dOps InputSampleRate field.
@@ -127,6 +141,13 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 	}
 	preSkip := enc.PreSkip()
 
+	if ctx == nil {
+		return errors.New("go-m4a/opusm4a: nil context")
+	}
+	// NewWriter writes the file header, so a ctx that is already done has to stop here.
+	if err := ctx.Err(); err != nil {
+		return encodeCanceled(err)
+	}
 	wr, err := m4a.NewWriter(w, m4a.WriterConfig{
 		Codec:       m4a.CodecOpus,
 		SampleRate:  opusRate, // the container timescale is fixed at 48 kHz
@@ -161,6 +182,9 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 	frame := make([]int16, frameLen)
 	pkt := make([]byte, 1276) // holds any single VBR Opus packet
 	for off := 0; off < total; off += frameSamples {
+		if err := ctx.Err(); err != nil {
+			return encodeCanceled(err)
+		}
 		// Fill this frame's interleaved samples into the reused int16 buffer. A full
 		// 20 ms frame (the common case) overwrites the whole buffer, so only a short
 		// final frame and the trailing flush frames need the tail zeroed for padding.
@@ -186,6 +210,11 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 		}
 	}
 	return wr.Close()
+}
+
+// encodeCanceled wraps a context error with the package prefix.
+func encodeCanceled(err error) error {
+	return fmt.Errorf("go-m4a/opusm4a: encode canceled: %w", err)
 }
 
 // DecodeInterleaved opens an Opus .mp4 and decodes it to interleaved little-endian
@@ -306,8 +335,8 @@ func DecodeInterleavedLimit(r io.ReadSeeker, maxBytes int) ([]byte, m4a.Info, er
 // The slice handed to fn aliases a buffer reused across packets and is valid only
 // until fn returns; fn copies whatever it needs to keep. An error from fn stops
 // the decode and is returned as-is, so a caller can break out early on its own
-// sentinel. A nil fn is rejected with an error rather than panicking partway
-// through a file.
+// sentinel, or cancel the decode by returning ctx.Err(). A nil fn is rejected with
+// an error rather than panicking partway through a file.
 func DecodeStream(r io.ReadSeeker, fn func(pcm []byte) error) (m4a.Info, error) {
 	if fn == nil {
 		return m4a.Info{}, errors.New("go-m4a/opusm4a: DecodeStream: nil callback")

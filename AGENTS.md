@@ -15,13 +15,13 @@ Packages:
 | Package | Role |
 |---|---|
 | `m4a` (root) | Codec-agnostic `Writer`, `FragmentWriter`/`InitSegment` (CMAF for live HLS/DASH), `Reader` (plain and fragmented input), `Info`, `Codec`, sentinel errors |
-| `aacm4a` | go-aac bridge: `EncodeInterleaved`, `NewDecoder`, `NewSeekableDecoder` (`Decoder` with `SeekSample` and `SeekTime`) |
-| `opusm4a` | go-opus bridge: `EncodeInterleaved`, `DecodeInterleaved[Limit]`, `DecodeStream` |
+| `aacm4a` | go-aac bridge: `EncodeInterleaved[Context]`, `NewDecoder`, `NewSeekableDecoder` (`Decoder` with `SeekSample`, `SeekTime` and `ReadContext`) |
+| `opusm4a` | go-opus bridge: `EncodeInterleaved[Context]`, `DecodeInterleaved[Limit]`, `DecodeStream` |
 | `flacm4a` | go-flac bridge: same shape as `opusm4a` |
 | `internal/box` | ISO BMFF byte primitives: big-endian append-style marshalers and total, size-capped parsers |
 | `internal/reservation` | Shared buffer-reservation policy for the accumulating decodes |
 | `internal/integrity` | Round-trip integrity gate (tests only, pinned baseline, ffmpeg cross-checks) |
-| `internal/testutil` | Test-only helpers: in-memory `WriteSeeker`, signal helpers, `LookTool`; imported only from `_test.go` files |
+| `internal/testutil` | Test-only helpers: in-memory `WriteSeeker`, signal helpers, `CancelAfter`, `LookTool`; imported only from `_test.go` files |
 | `rules` | gocritic ruleguard matchers (build tag `ruleguard`, lint-only) |
 
 Non-goals: video or multiple audio tracks, other codecs, writing metadata tags, HE-AAC (typed as unsupported by the `aacm4a` decoder), writing more-than-stereo Opus (tracked in issue #5, waits for a family 1 encoder in go-opus), decoding Opus mapping families 2 and 3 or more than 8 channels.
@@ -76,7 +76,7 @@ internal/box/         box.go (FourCC, byte primitives), marshal.go (typed marsha
                       (table parsers), plus fuzz targets for each parser
 internal/reservation/ NewLimit, MaxPCMReservation, MaxRetainedSlack, ShouldTrim
 internal/integrity/   Round-trip gate, testdata/baseline.json
-internal/testutil/    Test-only helpers shared by the root, bridge and integrity tests (WriteSeeker, MDATPayload, NormXCorr, LookTool)
+internal/testutil/    Test-only helpers shared by the root, bridge and integrity tests (WriteSeeker, MDATPayload, NormXCorr, CancelAfter, LookTool)
 
 aacm4a/ opusm4a/ flacm4a/   Codec bridges (one file each plus tests; aacm4a also has decoder.go)
 rules/                gocritic ruleguard matchers; rules/rulestest runs the probe test

@@ -122,6 +122,11 @@ pcmOut, info, err = flacm4a.DecodeInterleaved(r)
 Each `EncodeInterleaved`, `aacm4a`'s included, returns an error for empty PCM
 without writing anything.
 
+To be able to cancel an encode, call `EncodeInterleavedContext(ctx, ...)` instead. It
+checks `ctx` once per frame and returns an error wrapping `ctx.Err()`. A canceled
+`aacm4a` call writes nothing; a canceled `opusm4a` or `flacm4a` call can leave a
+partial file, which you should discard.
+
 Opus output includes the pre-skip priming and the trailing padding, so
 [trim it](#trimming-decoded-audio). FLAC has neither.
 
@@ -182,8 +187,9 @@ untrusted file has a cost of its own; see
 [Seeking](seeking.md#what-a-seek-costs).
 
 For a file the caller did not produce, or one longer than the ceiling, decode it
-a frame at a time and let nothing accumulate. Both bridges expose the same pair, so
-the `flacm4a` calls below have `opusm4a` counterparts that behave the same way:
+a frame at a time and let nothing accumulate. To cancel such a decode, return
+`ctx.Err()` from the callback. Both bridges expose the same pair, so the `flacm4a`
+calls below have `opusm4a` counterparts that behave the same way:
 
 ```go
 info, err := flacm4a.DecodeStream(r, func(pcm []byte) error {
