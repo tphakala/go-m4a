@@ -4,6 +4,7 @@ package aacm4a
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -155,7 +156,13 @@ func TestSeekableDecoderSeekSequence(t *testing.T) {
 						}
 					default:
 						buf := make([]byte, 1+rng.IntN(9000))
-						n, err := d.Read(buf)
+						n, err := d.ReadContext(&testutil.CancelAfter{Checks: rng.IntN(100)}, buf)
+						if errors.Is(err, context.Canceled) {
+							if n != 0 {
+								t.Fatalf("seed %d op %d: canceled ReadContext returned %d bytes", seed, op, n)
+							}
+							continue // pos stands, whatever the next operation is
+						}
 						if pos == int64(len(want)) {
 							if n != 0 || !errors.Is(err, io.EOF) {
 								t.Fatalf("seed %d op %d: Read at end = %d, %v, want 0, EOF", seed, op, n, err)
@@ -289,6 +296,9 @@ func TestSeekableDecoderErrorLatchAndRecovery(t *testing.T) {
 	}
 	if _, err2 := d.WriteTo(io.Discard); !errors.Is(err2, err) {
 		t.Fatalf("WriteTo = %v, want the latched %v", err2, err)
+	}
+	if _, err2 := d.ReadContext(&testutil.CancelAfter{}, make([]byte, 8)); !errors.Is(err2, err) {
+		t.Fatalf("ReadContext with a done context = %v, want the latched %v", err2, err)
 	}
 
 	requireSeek(t, d, k+1+seekPreRoll, clean[(k+1+seekPreRoll)*frameBytes(&f):])
@@ -594,6 +604,52 @@ func TestSeekableDecoderSkipReadError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSeekableDecoderReadContextCancel cancels a seek twice on its way to the
+// target. Each cancel must stop the skip after the allowed checks and keep the work
+// done so far, or the reads after it would never get to the target.
+func TestSeekableDecoderReadContextCancel(t *testing.T) {
+	const target, checks = 120, 50
+	f := pnsFixture(t, 48000, 2, 64000)
+	want := linearSeekable(t, f.data)[target*frameBytes(&f):]
+	d, _ := newSeekable(t, f.data)
+	buf := make([]byte, 64)
+	var nilCtx context.Context
+	if n, err := d.ReadContext(nilCtx, buf); n != 0 || err == nil {
+		t.Fatalf("ReadContext with a nil context = %d, %v, want 0 and an error", n, err)
+	}
+	// With no seek there is nothing to skip, so this covers the check before a decode.
+	expired, cancel := context.WithDeadlineCause(t.Context(), time.Unix(0, 0), errors.New("cause"))
+	defer cancel()
+	if n, err := d.ReadContext(expired, buf); n != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ReadContext with an expired context = %d, %v, want 0 and context.DeadlineExceeded", n, err)
+	}
+
+	mustSeek(t, d, target)
+	for i := range target / checks {
+		n, err := d.ReadContext(&testutil.CancelAfter{Checks: checks}, buf)
+		if n != 0 || !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadContext %d = %d, %v, want 0 and context.Canceled", i, n, err)
+		}
+	}
+	n, err := d.ReadContext(&testutil.CancelAfter{Checks: checks}, buf)
+	if err != nil {
+		t.Fatalf("ReadContext after %d cancels: %v", target/checks, err)
+	}
+	requireSame(t, "ReadContext", buf[:n], want[:n])
+	want = want[n:]
+	// The rest of that access unit is left over, so it comes back without a check.
+	n, err = d.ReadContext(&testutil.CancelAfter{}, buf)
+	if err != nil {
+		t.Fatalf("ReadContext of left over output with a done context: %v", err)
+	}
+	requireSame(t, "left over output", buf[:n], want[:n])
+	rest, err := io.ReadAll(d)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	requireSame(t, "output after the cancels", rest, want[n:])
 }
 
 // TestSeekableDecoderSeekGoesOn checks that only a seek back past the unit last

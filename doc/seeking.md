@@ -78,10 +78,16 @@ To be exact, the decoder has to parse every access unit between the current
 position and the target. A seek back past the access unit last read starts over
 from the beginning of the file. Per hour of 48 kHz audio that takes 0.3 to 0.9 s on
 an i7-1260P and 0.9 to 2.4 s on a Raspberry Pi 5. The work runs inside the next
-`Read` and cannot be interrupted, so:
+`Read`, so:
 
 - In an untrusted file, check `Info().FrameCount` before seeking. It bounds the
   work; the file size does not, because access units can share bytes.
 - A source on a network is read all the way to the target.
 - To read overlapping windows, keep the overlap from the previous window instead of
   seeking back for it.
+
+To be able to cancel that work, call `ReadContext(ctx, buf)` instead of `Read`. It
+checks `ctx` before each access unit and returns an error wrapping `ctx.Err()`. A
+cancel keeps the work done so far: a later read goes on from there, and the output is
+the same. Once the first read after a seek has returned data, each further `Read`
+decodes at most one access unit, so checking `ctx` between reads is enough.

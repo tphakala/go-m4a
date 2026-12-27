@@ -13,6 +13,7 @@ package flacm4a
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -69,7 +70,21 @@ type Config struct {
 // whole file, but on an encode or write error w may already hold a partial,
 // unfinalized file (the ftyp box, the mdat header, and any frames written before
 // the failure). A caller that reuses w should discard or truncate it on error.
+//
+// Use EncodeInterleavedContext to be able to cancel.
 func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
+	return EncodeInterleavedContext(context.Background(), w, cfg, pcm)
+}
+
+// EncodeInterleavedContext is EncodeInterleaved with cancellation. It checks ctx
+// before writing anything and once per FLAC frame, and on cancellation returns an
+// error wrapping ctx.Err(). A call whose ctx is already done writes nothing to w. A
+// later cancel leaves a partial, unfinalized file on w, which the caller should
+// discard. A cancel after the last check is not reported: the file is then complete
+// and the call returns nil.
+//
+// A nil ctx is an error. A bad cfg or pcm is reported even if ctx is done.
+func EncodeInterleavedContext(ctx context.Context, w io.WriteSeeker, cfg Config, pcm []byte) error {
 	if cfg.Channels < 1 || cfg.Channels > maxFLACChannels {
 		return fmt.Errorf("go-m4a/flacm4a: channels %d out of range, want 1..%d", cfg.Channels, maxFLACChannels)
 	}
@@ -99,6 +114,14 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 		return fmt.Errorf("go-m4a/flacm4a: new frame encoder: %w", err)
 	}
 
+	if ctx == nil {
+		return errors.New("go-m4a/flacm4a: nil context")
+	}
+	// NewWriter writes the file header, so a ctx that is already done has to stop here.
+	if err := ctx.Err(); err != nil {
+		return encodeCanceled(err)
+	}
+
 	// Open the writer up front with an empty STREAMINFO. go-flac's StreamInfoBytes
 	// is only final after the whole encode (it carries the measured min/max frame
 	// sizes and MD5), but the dfLa box is not built until Close, so the writer does
@@ -116,19 +139,20 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 
 	// Write each frame directly from the encode callback. go-flac reuses the buffer
 	// it hands the callback, but WriteFrameDuration copies the access unit into the
-	// mdat stream before returning, so nothing has to outlive the call. A write
-	// failure is surfaced verbatim (it already carries the "go-m4a:" prefix) rather
+	// mdat stream before returning, so nothing has to outlive the call. A cancel or a
+	// write failure is surfaced verbatim (it already carries a package prefix) rather
 	// than being re-wrapped as an encode error.
-	var writeErr error
+	var emitErr error
 	encErr := fe.EncodeInterleaved(pcm, func(fr []byte, blockSize int) error {
-		if err := wr.WriteFrameDuration(fr, uint32(blockSize)); err != nil {
-			writeErr = err
-			return err
+		if err := ctx.Err(); err != nil {
+			emitErr = encodeCanceled(err)
+		} else {
+			emitErr = wr.WriteFrameDuration(fr, uint32(blockSize))
 		}
-		return nil
+		return emitErr
 	})
-	if writeErr != nil {
-		return writeErr
+	if emitErr != nil {
+		return emitErr
 	}
 	if encErr != nil {
 		return fmt.Errorf("go-m4a/flacm4a: encode: %w", encErr)
@@ -140,6 +164,11 @@ func EncodeInterleaved(w io.WriteSeeker, cfg Config, pcm []byte) error {
 		return err
 	}
 	return wr.Close()
+}
+
+// encodeCanceled wraps a context error with the package prefix.
+func encodeCanceled(err error) error {
+	return fmt.Errorf("go-m4a/flacm4a: encode canceled: %w", err)
 }
 
 // DecodeInterleaved opens a FLAC .mp4 and decodes it to interleaved little-endian
@@ -237,8 +266,8 @@ func DecodeInterleavedLimit(r io.ReadSeeker, maxBytes int) ([]byte, m4a.Info, er
 // The slice handed to fn aliases a buffer the decoder reuses across frames and is
 // valid only until fn returns; fn copies whatever it needs to keep. An error from
 // fn stops the decode and is returned as-is, so a caller can break out early on
-// its own sentinel. A nil fn is rejected with an error rather than panicking
-// partway through a file.
+// its own sentinel, or cancel the decode by returning ctx.Err(). A nil fn is
+// rejected with an error rather than panicking partway through a file.
 func DecodeStream(r io.ReadSeeker, fn func(pcm []byte) error) (m4a.Info, error) {
 	if fn == nil {
 		return m4a.Info{}, errors.New("go-m4a/flacm4a: DecodeStream: nil callback")

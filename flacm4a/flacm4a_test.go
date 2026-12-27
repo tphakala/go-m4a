@@ -4,9 +4,12 @@ package flacm4a
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
 	"math"
 	"testing"
+	"time"
 
 	m4a "github.com/tphakala/go-m4a"
 	"github.com/tphakala/go-m4a/internal/testutil"
@@ -81,16 +84,74 @@ func TestFLACEncodeErrors(t *testing.T) {
 		{"partial trailing sample", Config{SampleRate: 44100, Channels: 2, BitDepth: 16}, make([]byte, 6)}, // stride 4, 6 bytes
 		// Empty input used to fail only at Close, after the file header was written.
 		{"empty pcm", Config{SampleRate: 44100, Channels: 1, BitDepth: 16}, []byte{}},
+		{"sample rate go-flac rejects", Config{SampleRate: 0, Channels: 1, BitDepth: 16}, make([]byte, 12)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf testutil.WriteSeeker
-			if err := EncodeInterleaved(&buf, tc.cfg, tc.pcm); err == nil {
-				t.Errorf("EncodeInterleaved(%+v) returned nil error, want a validation error", tc.cfg)
+			err := EncodeInterleavedContext(&testutil.CancelAfter{}, &buf, tc.cfg, tc.pcm)
+			if err == nil || errors.Is(err, context.Canceled) {
+				t.Errorf("EncodeInterleavedContext(%+v) = %v, want a validation error", tc.cfg, err)
 			}
 			if n := len(buf.Bytes()); n != 0 {
 				t.Errorf("EncodeInterleaved wrote %d bytes before failing, want 0", n)
 			}
 		})
 	}
+}
+
+// TestEncodeInterleavedContextCancel cancels at every check of an encode in turn,
+// until it completes. A context that is already done must leave w empty, and a later
+// cancel only the frames encoded so far. A nil context is an error.
+func TestEncodeInterleavedContextCancel(t *testing.T) {
+	const frames = 10
+	cfg := Config{SampleRate: 48000, Channels: 1, BitDepth: 16, CompressionLevel: 5}
+	pcm := genS16(frames*4096, 1)
+	var full, none testutil.WriteSeeker
+	if err := EncodeInterleaved(&full, cfg, pcm); err != nil {
+		t.Fatalf("EncodeInterleaved: %v", err)
+	}
+	start, end := testutil.MDATPayload(t, full.Bytes())
+	want := full.Bytes()[start:end]
+
+	expired, cancel := context.WithDeadlineCause(t.Context(), time.Unix(0, 0), errors.New("cause"))
+	defer cancel()
+	if err := EncodeInterleavedContext(expired, &none, cfg, pcm); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("expired context: err = %v, want context.DeadlineExceeded", err)
+	}
+	var nilCtx context.Context
+	if err := EncodeInterleavedContext(nilCtx, &none, cfg, pcm); err == nil {
+		t.Error("nil context: no error")
+	}
+	if n := len(none.Bytes()); n != 0 {
+		t.Errorf("context nil or expired: wrote %d bytes, want 0", n)
+	}
+
+	for checks := 1; checks < 3*frames; checks++ {
+		var ws testutil.WriteSeeker
+		ctx := &testutil.CancelAfter{Checks: checks, Reason: context.DeadlineExceeded}
+		err := EncodeInterleavedContext(ctx, &ws, cfg, pcm)
+		if err == nil {
+			if checks <= frames {
+				t.Errorf("completed with %d checks, want more than its %d frames", checks, frames)
+			}
+			if !bytes.Equal(ws.Bytes(), full.Bytes()) {
+				t.Error("output differs from EncodeInterleaved")
+			}
+			return
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("canceled after %d checks: err = %v, want context.DeadlineExceeded", checks, err)
+		}
+		// Stopping may take a second look at the context, but not one per frame left.
+		if ctx.Checks < -2 {
+			t.Errorf("canceled after %d checks: checked %d times more", checks, -ctx.Checks)
+		}
+		got := ws.Bytes()
+		got = got[min(start, len(got)):] // a cancel ahead of the header leaves nothing
+		if len(got) >= len(want) || !bytes.HasPrefix(want, got) {
+			t.Errorf("canceled after %d checks: %d bytes of frames on w, want a part of the full encode's %d", checks, len(got), len(want))
+		}
+	}
+	t.Error("the encode never completed")
 }

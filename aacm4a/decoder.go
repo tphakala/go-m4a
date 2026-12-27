@@ -3,6 +3,7 @@
 package aacm4a
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -73,8 +74,8 @@ const (
 // current position and the target. Seeking back past the unit last read starts
 // again from the beginning of the stream. Measured per hour of 48 kHz audio at 32
 // to 128 kbit/s, that takes 0.3 to 0.9 s on an i7-1260P and 0.9 to 2.4 s on a
-// Raspberry Pi 5. The work runs inside the next Read or WriteTo and cannot be
-// interrupted. Three consequences:
+// Raspberry Pi 5. The work runs inside the next Read, ReadContext or WriteTo, and
+// only ReadContext can be canceled while it runs. Three consequences:
 //
 //   - A crafted file can make a seek cost as much as decoding everything before
 //     the target, up to a little over 1 ms per access unit on the i7.
@@ -142,13 +143,30 @@ func (d *Decoder) Info() m4a.Info { return d.rd.Info() }
 // and io.EOF at the end of the track. An error is latched: Read returns it again
 // until a successful SeekSample or SeekTime.
 func (d *Decoder) Read(p []byte) (int, error) {
+	return d.ReadContext(context.Background(), p)
+}
+
+// ReadContext is Read with cancellation, for the read after a seek, which does the
+// work the type documentation describes. Once a read has returned data, that work is
+// done and each further read decodes at most one access unit. ReadContext checks ctx
+// before each access unit and returns an error wrapping ctx.Err() once ctx is done.
+// That error is not latched, and the work done so far is kept: the next read goes on
+// from there, and the output is the same as without the cancel. Output left over from
+// an earlier read is returned even when ctx is done, and a latched error is returned
+// in place of ctx's. A read of the source that blocks is not interrupted, and one that
+// fails latches its error as in Read, even if it failed because of ctx. A nil ctx is
+// an error.
+func (d *Decoder) ReadContext(ctx context.Context, p []byte) (int, error) {
+	if ctx == nil {
+		return 0, errors.New("go-m4a/aacm4a: nil context")
+	}
 	if len(p) == 0 {
 		return 0, nil
 	}
 	if d.err != nil {
 		return 0, d.err
 	}
-	if err := d.fill(); err != nil {
+	if err := d.fill(ctx); err != nil {
 		return 0, err
 	}
 	n := copy(p, d.pending)
@@ -157,14 +175,16 @@ func (d *Decoder) Read(p []byte) (int, error) {
 }
 
 // WriteTo implements io.WriterTo, so io.Copy streams without an intermediate
-// buffer.
+// buffer. To cancel it, return an error from w. To cancel the work of a seek as well,
+// first read with ReadContext into a non-empty buffer and write what it returns to w;
+// WriteTo then goes on from there.
 func (d *Decoder) WriteTo(w io.Writer) (int64, error) {
 	if d.err != nil {
 		return 0, d.err
 	}
 	var total int64
 	for {
-		if err := d.fill(); err != nil {
+		if err := d.fill(context.Background()); err != nil {
 			if errors.Is(err, io.EOF) {
 				return total, nil
 			}
@@ -182,12 +202,17 @@ func (d *Decoder) WriteTo(w io.Writer) (int64, error) {
 	}
 }
 
-// fill runs the codec until pending holds output, or returns the latched error
-// or io.EOF.
-func (d *Decoder) fill() error {
+// fill runs the codec until pending holds output, or returns the latched error,
+// io.EOF or, once ctx is done, an error wrapping ctx.Err().
+func (d *Decoder) fill(ctx context.Context) error {
 	for len(d.pending) == 0 {
 		if d.err != nil {
 			return d.err
+		}
+		// Not latched: every step below leaves the decoder where the next fill can
+		// go on.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("go-m4a/aacm4a: read canceled: %w", err)
 		}
 		var err error
 		switch {
