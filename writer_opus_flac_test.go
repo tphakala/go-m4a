@@ -31,6 +31,7 @@ func TestWriteReadOpus(t *testing.T) {
 		Channels:            1,
 		OpusPreSkip:         312,
 		OpusInputSampleRate: 48000,
+		OpusOutputGain:      -384, // -1.5 dB
 		// The presented length: the media minus the 312-sample pre-skip, so the
 		// edit ends exactly at the end of the media.
 		MediaLength: content - 312,
@@ -68,6 +69,13 @@ func TestWriteReadOpus(t *testing.T) {
 	if len(info.CodecConfig) < 11 || info.CodecConfig[1] != 1 ||
 		int(info.CodecConfig[2])<<8|int(info.CodecConfig[3]) != 312 {
 		t.Errorf("dOps CodecConfig = %x, want channels 1 pre-skip 312", info.CodecConfig)
+	}
+	// OutputGain follows InputSampleRate, big endian even for negative gains.
+	if len(info.CodecConfig) < 11 || info.CodecConfig[8] != 0xfe || info.CodecConfig[9] != 0x80 {
+		t.Errorf("dOps CodecConfig = %x, want OutputGain 0xfe80", info.CodecConfig)
+	}
+	if info.OpusOutputGain != -384 {
+		t.Errorf("OpusOutputGain = %d, want -384", info.OpusOutputGain)
 	}
 	assertFramesRoundTrip(t, r, frames)
 }

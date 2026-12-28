@@ -35,6 +35,10 @@ type Info struct {
 	// CodecAACLC.
 	Codec Codec
 
+	// OpusOutputGain is the dOps OutputGain in signed Q7.8 dB (256 means
+	// +1 dB). It is zero for other codecs.
+	OpusOutputGain int16
+
 	// ASC is the MPEG-4 AudioSpecificConfig from the esds DecoderSpecificInfo,
 	// suitable for go-aac's pcm.WithRawStream. It is set for any MPEG-4 Audio track
 	// the reader labels CodecAACLC (HE-AAC and HE-AACv2 included, since the reader
@@ -409,6 +413,7 @@ type track struct {
 	objectType   byte   // AAC-LC esds objectTypeIndication
 	codecConfig  []byte // codec-specific config: ASC (AAC), dOps body (Opus), STREAMINFO (FLAC)
 	opusPreSkip  uint16 // Opus dOps PreSkip, the pre-skip analog of the AAC encoder delay
+	opusGain     int16  // Opus dOps OutputGain
 	seChannels   uint16
 	seSampleRate uint32
 
@@ -674,6 +679,7 @@ func parseOpusConfig(children []byte, tr *track) error {
 		return err
 	}
 	tr.opusPreSkip = d.PreSkip
+	tr.opusGain = d.OutputGain
 	tr.codecConfig = dops // the dOps body
 	if d.Channels != 0 {
 		tr.seChannels = uint16(d.Channels) // dOps OutputChannelCount is authoritative
@@ -793,6 +799,7 @@ func (rd *Reader) fillFormatInfo(tr *track) {
 		rd.info.ASC = bytes.Clone(tr.asc)
 	}
 	rd.info.CodecConfig = bytes.Clone(tr.codecConfig)
+	rd.info.OpusOutputGain = tr.opusGain
 	rd.info.SampleRate, rd.info.Channels = resolveFormat(tr)
 }
 

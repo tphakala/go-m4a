@@ -116,7 +116,7 @@ func TestFragmentRoundTripAAC(t *testing.T) {
 // TestFragmentRoundTripOpus exercises the per-sample-duration path with Opus.
 func TestFragmentRoundTripOpus(t *testing.T) {
 	t.Parallel()
-	cfg := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312}
+	cfg := WriterConfig{Codec: CodecOpus, SampleRate: 48000, Channels: 1, OpusPreSkip: 312, OpusOutputGain: 128}
 	frames := synthFrames(7)
 	seg := make([]fragAU, len(frames))
 	for i, f := range frames {
@@ -142,6 +142,9 @@ func TestFragmentRoundTripOpus(t *testing.T) {
 	}
 	if rd.Info().EncoderDelay != 312 {
 		t.Errorf("EncoderDelay = %d, want 312 (dOps PreSkip via elst)", rd.Info().EncoderDelay)
+	}
+	if gain := rd.Info().OpusOutputGain; gain != cfg.OpusOutputGain {
+		t.Errorf("OpusOutputGain = %d, want %d", gain, cfg.OpusOutputGain)
 	}
 	assertFramesEqual(t, drainFrames(t, rd), frames)
 }

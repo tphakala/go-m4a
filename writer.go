@@ -124,6 +124,10 @@ type WriterConfig struct {
 	// STREAMINFO.
 	Codec Codec
 
+	// OpusOutputGain is the dOps OutputGain in signed Q7.8 dB (256 means
+	// +1 dB). Copy Info.OpusOutputGain when remuxing. Used only for CodecOpus.
+	OpusOutputGain int16
+
 	// SampleRate is the audio sample rate in Hz (for example 48000). Required and
 	// positive; the accepted range is per codec. For AAC-LC it must be one of the
 	// eleven MPEG-4 sampling-frequency table rates that fit the 16.16 sample-entry
@@ -302,6 +306,7 @@ type trackMeta struct {
 	streamInfo    []byte // FLAC STREAMINFO (dfLa payload)
 	opusPreSkip   uint16
 	opusInputRate uint32
+	opusGain      int16
 
 	// timescale is the media and movie timescale: SampleRate for AAC and FLAC,
 	// 48000 for Opus. defaultDelay is the codec's priming trim when EncoderDelay is
@@ -337,6 +342,7 @@ func newTrackMeta(cfg WriterConfig) trackMeta {
 		if m.opusInputRate == 0 {
 			m.opusInputRate = uint32(cfg.SampleRate)
 		}
+		m.opusGain = cfg.OpusOutputGain
 		m.defaultDelay = int(m.opusPreSkip)
 		// Opus packet durations vary (the final packet may be short), so callers
 		// supply each with WriteFrameDuration; defaultDuration stays 0.
@@ -679,7 +685,7 @@ func (w *Writer) appendStts(dst []byte) []byte {
 func (m *trackMeta) sampleEntry() []byte {
 	switch m.codec {
 	case CodecOpus:
-		dops := box.AppendDops(nil, uint8(m.channels), m.opusPreSkip, m.opusInputRate)
+		dops := box.AppendDops(nil, uint8(m.channels), m.opusPreSkip, m.opusInputRate, m.opusGain)
 		return box.AppendOpusEntry(nil, m.channels, m.sampleRate, dops)
 	case CodecFLAC:
 		return box.AppendFlacEntry(nil, m.channels, m.sampleRate, m.streamInfo)

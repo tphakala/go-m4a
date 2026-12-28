@@ -136,8 +136,9 @@ order `flacm4a` returns; the `opusm4a.DecodeInterleaved` documentation lists it.
 
 `opusm4a` does not apply the output gain of the `dOps` box
 ([#106](https://github.com/tphakala/go-m4a/issues/106)), so a file with a
-nonzero gain decodes at the wrong level. Files written by this package and by
-ffmpeg carry a gain of 0.
+nonzero gain decodes at the wrong level. `opusm4a.EncodeInterleaved` writes a gain of 0.
+When remuxing Opus packets, copy `Info.OpusOutputGain` into `WriterConfig.OpusOutputGain`
+to preserve the source gain in both regular and fragmented files.
 
 ## Trimming decoded audio
 
