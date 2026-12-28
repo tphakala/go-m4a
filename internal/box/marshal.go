@@ -337,15 +337,15 @@ func AppendMp4a(dst []byte, channels uint16, sampleRate uint32, asc []byte) []by
 
 // AppendDops appends the OpusSpecificBox (dOps), per the Encapsulation of Opus in
 // ISOBMFF: Version(1)=0, OutputChannelCount(1), PreSkip(2), InputSampleRate(4),
-// OutputGain(2)=0, ChannelMappingFamily(1)=0. Mono and stereo use mapping family
+// OutputGain(2), ChannelMappingFamily(1)=0. Mono and stereo use mapping family
 // 0, so no channel mapping table follows.
-func AppendDops(dst []byte, channels uint8, preSkip uint16, inputSampleRate uint32) []byte {
+func AppendDops(dst []byte, channels uint8, preSkip uint16, inputSampleRate uint32, outputGain int16) []byte {
 	dst = AppendBoxHeader(dst, 8+11, fourCCDops)
 	dst = append(dst, 0, channels) // Version, OutputChannelCount
 	dst = appendU16(dst, preSkip)  // PreSkip (48 kHz samples)
 	dst = appendU32(dst, inputSampleRate)
-	dst = appendU16(dst, 0) // OutputGain (Q7.8) = 0
-	dst = append(dst, 0)    // ChannelMappingFamily = 0
+	dst = appendU16(dst, uint16(outputGain)) // signed Q7.8 dB
+	dst = append(dst, 0)                     // ChannelMappingFamily = 0
 	return dst
 }
 

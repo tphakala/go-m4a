@@ -46,8 +46,9 @@ reader still demuxes them. Writing more than two channels is open in
 
 `opusm4a` does not apply the `dOps` output gain, so a file with a nonzero gain
 decodes at the wrong level
-([#106](https://github.com/tphakala/go-m4a/issues/106)). Files written by this
-package and by ffmpeg carry a gain of 0.
+([#106](https://github.com/tphakala/go-m4a/issues/106)). The reader reports the
+signed Q7.8 dB value in `Info.OpusOutputGain`. Both writers store
+`WriterConfig.OpusOutputGain` in `dOps`, with a default of 0.
 
 Opus in MP4 is a niche format. Browsers and hardware players prefer Ogg Opus or
 WebM.

@@ -14,7 +14,7 @@ func TestAppendDopsMatchesFFmpeg(t *testing.T) {
 	// Version 0, OutputChannelCount 1, PreSkip 312 (0x0138), InputSampleRate 48000
 	// (0x0000bb80), OutputGain 0, ChannelMappingFamily 0.
 	want, _ := hex.DecodeString("00000013644f707300010138" + "0000bb80" + "000000")
-	got := AppendDops(nil, 1, 312, 48000)
+	got := AppendDops(nil, 1, 312, 48000, 0)
 	if !bytes.Equal(got, want) {
 		t.Errorf("AppendDops = %x, want %x", got, want)
 	}
@@ -116,7 +116,7 @@ func TestAppendSttsRuns(t *testing.T) {
 func TestOpusFlacSampleEntriesParse(t *testing.T) {
 	// An Opus sample entry (dOps child) must parse via the shared AudioSampleEntry
 	// reader, with the child box reachable at childOffset.
-	dops := AppendDops(nil, 2, 312, 48000)
+	dops := AppendDops(nil, 2, 312, 48000, 0)
 	opus := AppendOpusEntry(nil, 2, 48000, dops)
 	assertSampleEntry(t, opus, fourCCOpus, 2, 48000, fourCCDops)
 

@@ -272,12 +272,12 @@ func ParseAudioSampleEntry(payload []byte) (channels uint16, sampleRate uint32, 
 	return channels, sampleRate, childOffset, nil
 }
 
-// Dops holds the fields of an OpusSpecificBox (dOps) body, without the OutputGain,
-// which nothing here applies.
+// Dops holds the fields of an OpusSpecificBox (dOps) body.
 type Dops struct {
 	Channels        uint8 // OutputChannelCount
 	PreSkip         uint16
 	InputSampleRate uint32
+	OutputGain      int16 // signed Q7.8 dB
 	MappingFamily   uint8 // ChannelMappingFamily
 
 	// table is everything after the fixed fields, aliasing the parsed payload. It is
@@ -305,6 +305,7 @@ func ParseDops(payload []byte) (Dops, error) {
 		Channels:        payload[1],
 		PreSkip:         binary.BigEndian.Uint16(payload[2:]),
 		InputSampleRate: binary.BigEndian.Uint32(payload[4:]),
+		OutputGain:      int16(binary.BigEndian.Uint16(payload[8:])),
 		MappingFamily:   payload[10],
 		table:           payload[fixed:],
 	}, nil
